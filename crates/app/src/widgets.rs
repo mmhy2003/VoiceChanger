@@ -1,7 +1,34 @@
-//! Reusable widgets: level meters.
+//! Reusable widgets: level meters and symbol icons.
 
 use eframe::egui;
+use gpui_kit::component::IconName;
 use vc_audio::gain_to_db;
+
+/// Symbols that start a label and are drawn as icons, because Geist has no glyph for them.
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 6"))]
+pub const SYMBOL_ICONS: [(char, IconName); 7] = [
+    ('⏶', IconName::ChevronUp),
+    ('⏷', IconName::ChevronDown),
+    ('■', IconName::Square),
+    ('▶', IconName::Play),
+    ('✖', IconName::Close),
+    ('⚠', IconName::TriangleAlert),
+    ('★', IconName::Star),
+];
+
+/// Splits a leading symbol of [`SYMBOL_ICONS`] off `text`: its icon and the rest, without the
+/// spaces after the symbol. Text without one gives `(None, text)`.
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 6"))]
+pub fn split_symbol(text: &str) -> (Option<IconName>, &str) {
+    let mut chars = text.chars();
+    let icon = chars
+        .next()
+        .and_then(|c| SYMBOL_ICONS.iter().find(|(s, _)| *s == c));
+    match icon {
+        Some((_, icon)) => (Some(icon.clone()), chars.as_str().trim_start()),
+        None => (None, text),
+    }
+}
 
 /// Lowest level shown on a meter, in dBFS.
 const FLOOR_DB: f32 = -60.0;
@@ -54,6 +81,20 @@ pub fn meter(ui: &mut egui::Ui, label: &str, shown: f32) -> egui::Response {
 mod tests {
     use super::*;
     use vc_audio::db_to_gain;
+
+    #[test]
+    fn split_symbol_cases() {
+        assert!(matches!(
+            split_symbol("⚠ Inference…"),
+            (Some(IconName::TriangleAlert), "Inference…")
+        ));
+        assert!(matches!(
+            split_symbol("★ CABLE Input"),
+            (Some(IconName::Star), "CABLE Input")
+        ));
+        assert!(matches!(split_symbol("Plain"), (None, "Plain")));
+        assert!(matches!(split_symbol(""), (None, "")));
+    }
 
     #[test]
     fn fraction_bounds() {

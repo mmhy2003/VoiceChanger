@@ -1,9 +1,17 @@
 //! Test-only guard: every non-ASCII character in the workspace's source, outside
-//! comment lines, has a glyph in egui's built-in fonts, so no label draws a square.
+//! comment lines, has a glyph in both bundled fonts (Geist and Geist Mono) or is a
+//! symbol drawn as an icon (`widgets::SYMBOL_ICONS`), so no label draws a square.
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui;
+use skrifa::MetadataProvider as _;
+
+use crate::theme::FONTS;
+use crate::widgets::SYMBOL_ICONS;
+
+/// Geist Regular and Geist Mono Regular.
+const SANS: &[u8] = FONTS[0];
+const MONO: &[u8] = FONTS[3];
 
 /// Each non-ASCII character in `text` with its 1-based line number. Lines whose
 /// first non-blank characters are `//` (comments, `///` and `//!` docs) are skipped.
@@ -31,23 +39,18 @@ pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// A context with egui's default fonts; fonts exist only after the first pass.
-fn default_fonts() -> egui::Context {
-    let ctx = egui::Context::default();
-    let _ = ctx.run(egui::RawInput::default(), |_| {});
-    ctx
+/// True if the character map of the font file `font` maps `c` to a glyph.
+fn has_glyph(font: &[u8], c: char) -> bool {
+    skrifa::FontRef::new(font)
+        .expect("parse bundled font")
+        .charmap()
+        .map(c)
+        .is_some()
 }
 
-/// True if both the Proportional and the Monospace family draw `c`.
-fn has_glyph(ctx: &egui::Context, c: char) -> bool {
-    ctx.fonts(|f| {
-        [
-            egui::FontId::proportional(14.0),
-            egui::FontId::monospace(14.0),
-        ]
-        .iter()
-        .all(|id| f.has_glyph(id, c))
-    })
+/// True if `c` has a glyph in Geist and Geist Mono, or is drawn as an icon.
+fn drawable(c: char) -> bool {
+    (has_glyph(SANS, c) && has_glyph(MONO, c)) || SYMBOL_ICONS.iter().any(|(s, _)| *s == c)
 }
 
 #[cfg(test)]
@@ -70,9 +73,10 @@ mod tests {
 
     #[test]
     fn missing_glyph_is_detected() {
-        let ctx = default_fonts();
-        assert!(!has_glyph(&ctx, '\u{10FFFD}'));
-        assert!(has_glyph(&ctx, 'A'));
+        for font in [SANS, MONO] {
+            assert!(!has_glyph(font, '\u{10FFFD}'));
+            assert!(has_glyph(font, 'A'));
+        }
     }
 
     #[test]
@@ -89,20 +93,19 @@ mod tests {
         }
         files.sort();
         assert!(files.len() > 20, "found only {} source files", files.len());
-        let ctx = default_fonts();
         let mut missing = Vec::new();
         for file in &files {
             let text = std::fs::read_to_string(file).expect("read source file");
             let rel = file.strip_prefix(crates).unwrap_or(file);
             for (line, c) in non_ascii(&text) {
-                if !has_glyph(&ctx, c) {
+                if !drawable(c) {
                     missing.push(format!("{}:{line} '{c}' U+{:04X}", rel.display(), c as u32));
                 }
             }
         }
         assert!(
             missing.is_empty(),
-            "no glyph in egui's fonts:
+            "no glyph in Geist / Geist Mono:
 {}",
             missing.join(
                 "

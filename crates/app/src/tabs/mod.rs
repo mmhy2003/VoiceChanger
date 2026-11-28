@@ -1,4 +1,4 @@
-//! One module per tab; each exposes `show(ui, app)`.
+//! One module per tab: its actions and pure helpers. The tab views are drawn again from step 9.
 
 pub mod convert;
 pub mod models;

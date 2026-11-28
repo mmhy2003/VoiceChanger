@@ -61,6 +61,12 @@ impl WakeRx {
     pub fn drain(&mut self) {
         while self.0.try_recv().is_ok() {}
     }
+
+    /// Every [`Waker`] is dropped and no wake is left to take.
+    #[cfg(test)]
+    pub fn is_closed(&mut self) -> bool {
+        self.0.try_recv().is_err_and(|e| e.is_closed())
+    }
 }
 
 /// How the window is shown.

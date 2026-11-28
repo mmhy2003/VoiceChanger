@@ -1,8 +1,8 @@
 //! The global Start/Stop hotkey: parsing, recording and registering a key combination.
 
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -201,6 +201,9 @@ pub struct Hotkeys {
     manager: Option<GlobalHotKeyManager>,
     current: Option<HotKey>,
     pressed: Arc<AtomicBool>,
+    /// Shared with the process-wide handler and taken back on drop, so the waker is dropped
+    /// on the UI thread rather than wherever the handler is next replaced.
+    waker: Arc<Mutex<Option<Waker>>>,
 }
 
 impl Hotkeys {
@@ -209,10 +212,15 @@ impl Hotkeys {
     pub fn new(waker: Waker) -> Self {
         let pressed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&pressed);
+        let waker = Arc::new(Mutex::new(Some(waker)));
+        let handler_waker = Arc::clone(&waker);
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
             if e.state == HotKeyState::Pressed {
                 flag.store(true, Ordering::Relaxed);
-                waker.wake();
+                if let Some(waker) = &*handler_waker.lock().unwrap_or_else(PoisonError::into_inner)
+                {
+                    waker.wake();
+                }
             }
         }));
         let manager = GlobalHotKeyManager::new()
@@ -222,6 +230,7 @@ impl Hotkeys {
             manager,
             current: None,
             pressed,
+            waker,
         }
     }
 
@@ -261,9 +270,29 @@ impl Hotkeys {
     }
 }
 
+impl Drop for Hotkeys {
+    fn drop(&mut self) {
+        drop(
+            self.waker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The global handler outlives `Hotkeys` and is replaced from whichever thread makes the
+    /// next one, so it must not keep the app's `Waker`.
+    #[test]
+    fn dropping_hotkeys_drops_the_waker() {
+        let (waker, mut rx) = crate::window::waker();
+        drop(Hotkeys::new(waker));
+        assert!(rx.is_closed(), "the global handler kept the waker");
+    }
 
     #[test]
     fn parse_format_round_trip() {
@@ -443,6 +472,7 @@ mod tests {
             manager: None,
             current: None,
             pressed: Arc::default(),
+            waker: Arc::default(),
         };
         assert_eq!(hotkeys.set(None), Ok(()));
         assert_eq!(

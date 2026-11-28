@@ -126,7 +126,7 @@ fn no_window_box() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let text = wide(
-        "VoiceChanger could not open its window. It needs a graphics card with DirectX 11.          Details are in the log.",
+        "VoiceChanger could not open its window. It needs a graphics card with DirectX 11. Details are in the log.",
     );
     let caption = wide("VoiceChanger");
     // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.

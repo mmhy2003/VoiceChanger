@@ -3,9 +3,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use super::client::{self, DownloadError};
@@ -170,6 +170,8 @@ pub struct Updater {
     tx: Sender<Command>,
     rx: Receiver<Message>,
     cancel: Arc<AtomicBool>,
+    /// Shared with the thread and taken back on drop, so `wake` is dropped on the UI thread.
+    wake: Arc<Mutex<Option<Wake>>>,
 }
 
 impl Updater {
@@ -179,13 +181,20 @@ impl Updater {
         let (messages, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
+        let wake = Arc::new(Mutex::new(Some(wake)));
+        let thread_wake = Arc::clone(&wake);
         if let Err(e) = thread::Builder::new()
             .name("vc-update".into())
-            .spawn(move || run(&config, &commands, &messages, &wake, &flag))
+            .spawn(move || run(&config, &commands, &messages, &thread_wake, &flag))
         {
             tracing::error!("cannot start the update thread: {e}");
         }
-        Self { tx, rx, cancel }
+        Self {
+            tx,
+            rx,
+            cancel,
+            wake,
+        }
     }
 
     /// Queues `command`. A Download clears an earlier cancel first.
@@ -212,16 +221,28 @@ impl Updater {
     }
 }
 
+impl Drop for Updater {
+    /// The thread ends on its own once `tx` is gone; nobody polls its messages after this.
+    fn drop(&mut self) {
+        drop(
+            self.wake
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+    }
+}
+
 fn run(
     config: &WorkerConfig,
     commands: &Receiver<Command>,
     messages: &Sender<Message>,
-    wake: &Wake,
+    wake: &Mutex<Option<Wake>>,
     cancel: &AtomicBool,
 ) {
     let send = |msg: Message| {
         let sent = messages.send(msg).is_ok();
-        if sent {
+        if sent && let Some(wake) = &*wake.lock().unwrap_or_else(PoisonError::into_inner) {
             wake();
         }
         sent
@@ -758,6 +779,26 @@ mod tests {
             Some(Message::DownloadFailed(e)) => assert!(e.contains("did not match"), "{e}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The app's tick task is woken when the last `Waker` drops, so the thread must not be the
+    /// one that drops it: GPUI's test scheduler fails a test woken from another thread.
+    #[test]
+    fn dropping_the_updater_drops_wake_on_this_thread() {
+        let dir = TempDir::new("updater-drop");
+        let server = TestServer::start(Vec::new());
+        let (waker, mut rx) = crate::window::waker();
+        let updater = Updater::spawn(
+            WorkerConfig {
+                latest_url: server.url("/latest"),
+                dir: dir.path().to_path_buf(),
+                current: v("1.0.0"),
+                running_exe: None,
+            },
+            Box::new(move || waker.wake()),
+        );
+        drop(updater);
+        assert!(rx.is_closed(), "the wake closure outlived the updater");
     }
 
     #[test]

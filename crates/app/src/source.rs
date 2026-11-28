@@ -4,7 +4,6 @@
 //! A model that is loading, failed or lost never falls back to it.
 
 /// The Model list's first entry.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 9"))]
 pub const ORIGINAL_VOICE: &str = "Original voice (no model)";
 
 /// What a session sends to the cable.

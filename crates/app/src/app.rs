@@ -41,7 +41,7 @@ use crate::status_bar::{self, StatusSnapshot};
 use crate::switch::{PendingSwitch, SwitchPlan, pitch_for, plan_switch};
 use crate::tabs::convert::ConvertUi;
 use crate::tabs::models::ModelsUi;
-use crate::tabs::voice::start_hint;
+use crate::tabs::voice::{self, VoiceWidgets, start_hint};
 use crate::theme;
 use crate::tray::{CloseAction, Tray, TrayCommand, close_action, tray_state};
 use crate::update::client::LATEST_URL;
@@ -358,6 +358,8 @@ pub struct VcApp {
     pub(crate) import_pick_rx: Option<Receiver<Option<PathBuf>>>,
     /// Renaming, delete confirmation and the icon picker on the Models tab.
     pub(crate) models_ui: ModelsUi,
+    /// The Voice tab's Model list and sliders.
+    pub(crate) voice_widgets: VoiceWidgets,
     /// The global Start/Stop hotkey.
     pub(crate) hotkeys: Hotkeys,
     /// Set… was pressed; the next key combination becomes the hotkey.
@@ -477,7 +479,8 @@ impl VcApp {
             Box::new(move || update_waker.wake()),
         );
         theme::follow_system(window, cx);
-        let subscriptions = vec![
+        let voice_widgets = VoiceWidgets::new(window, cx);
+        let mut subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::follow_system(window, cx);
             }),
@@ -486,6 +489,7 @@ impl VcApp {
                 async {}
             }),
         ];
+        subscriptions.extend(voice_widgets.subscribe(window, cx));
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |app, cx| app.should_close(cx))
@@ -527,6 +531,7 @@ impl VcApp {
             convert_ui: ConvertUi::default(),
             import_pick_rx: None,
             models_ui: ModelsUi::default(),
+            voice_widgets,
             hotkeys,
             recording_hotkey: false,
             hotkey_error,
@@ -653,7 +658,6 @@ impl VcApp {
 
     /// Makes the original voice the active choice. The loaded pipeline stays in the slot, so
     /// picking its model again is instant.
-    #[expect(dead_code, reason = "drawn again in step 9")]
     pub(crate) fn select_original(&mut self) {
         self.prefs.last_model = None;
         self.bypass = false;
@@ -769,7 +773,6 @@ impl VcApp {
     }
 
     /// Saves the pitch slider's value for the active model.
-    #[expect(dead_code, reason = "drawn again in step 9")]
     pub(crate) fn pitch_changed(&mut self) {
         if let Some(id) = &self.prefs.last_model {
             self.prefs
@@ -1291,13 +1294,24 @@ impl VcApp {
             .child(help::ui::tab_bar_button(self, cx))
     }
 
-    /// The open tab's body: for now its title; the tab views are drawn again from step 9.
-    fn tab_body(&self) -> impl IntoElement {
-        div()
+    /// The open tab's body. The Voice tab is drawn; the others show their title until their
+    /// views are drawn again in steps 10 to 12.
+    fn tab_body(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let body = div()
             .id(format!("{}-body", self.tab.slug()))
-            .p_3()
-            .child(self.tab.label())
             .test_support()
+            .p_3();
+        match self.tab {
+            Tab::Voice => {
+                VoiceWidgets::sync(self, window, cx);
+                body.child(voice::render(self, window, cx))
+            }
+            _ => body.child(self.tab.label()),
+        }
     }
 }
 
@@ -1323,11 +1337,12 @@ fn spawn_ticker(mut wake_rx: WakeRx, cx: &mut Context<VcApp>) -> Task<()> {
 }
 
 impl Render for VcApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.drawn {
             self.drawn = true;
             tracing::info!("window shown in {} ms", self.launched.elapsed().as_millis());
         }
+        let body = self.tab_body(window, cx);
         let status = self.status_snapshot().map(|s| status_bar::render(&s, cx));
         let help_panel = self.help.open.then(|| help::ui::help_panel(self, cx));
         let update_panel = self
@@ -1360,7 +1375,7 @@ impl Render for VcApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(self.tab_body()),
+                    .child(body),
             )
             .children(status)
             .children(help_panel)

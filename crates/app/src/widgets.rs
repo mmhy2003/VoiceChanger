@@ -32,7 +32,6 @@ pub fn stacks(width: f32) -> bool {
 }
 
 /// A raised card titled `title`; with a `help` topic, a "?" in its title opens Help on it.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 pub fn card(
     id: &'static str,
     title: &'static str,
@@ -133,7 +132,6 @@ pub fn panel(
 }
 
 /// `l` and `r` side by side, or one above the other in a window narrower than [`STACK_BELOW`].
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 pub fn columns(window: &Window, l: impl IntoElement, r: impl IntoElement) -> Div {
     let (l, r) = (
         div().flex_1().min_w_0().child(l),
@@ -147,7 +145,6 @@ pub fn columns(window: &Window, l: impl IntoElement, r: impl IntoElement) -> Div
 }
 
 /// A GPUI Kit slider and whether the user is dragging it.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 pub struct SliderField {
     pub state: Entity<SliderState>,
     pub dragging: bool,
@@ -155,13 +152,11 @@ pub struct SliderField {
 
 /// A slider edit: still dragging, or let go (also a click or a key step).
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 pub enum SliderEdit {
     Changed(f32),
     Released(f32),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 impl SliderField {
     pub fn new(range: RangeInclusive<f32>, step: f32, value: f32, cx: &mut App) -> Self {
         let state = cx.new(|_| {
@@ -202,7 +197,6 @@ impl SliderField {
 }
 
 /// `label`, the slider and `value_text` on one row; greyed out and inert when not `enabled`.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 pub fn labelled_slider(
     id: &'static str,
     label: &'static str,
@@ -279,7 +273,7 @@ pub fn number_field(
 }
 
 /// `text` with its leading symbol drawn as an icon.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 10"))]
 pub fn icon_text(text: &str) -> Div {
     let (icon, rest) = split_symbol(text);
     h_flex()
@@ -289,7 +283,7 @@ pub fn icon_text(text: &str) -> Div {
 }
 
 /// Symbols that start a label and are drawn as icons, because Geist has no glyph for them.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 10"))]
 pub const SYMBOL_ICONS: [(char, IconName); 7] = [
     ('⏶', IconName::ChevronUp),
     ('⏷', IconName::ChevronDown),
@@ -302,7 +296,7 @@ pub const SYMBOL_ICONS: [(char, IconName); 7] = [
 
 /// Splits a leading symbol of [`SYMBOL_ICONS`] off `text`: its icon and the rest, without the
 /// spaces after the symbol. Text without one gives `(None, text)`.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 10"))]
 pub fn split_symbol(text: &str) -> (Option<IconName>, &str) {
     let mut chars = text.chars();
     let icon = chars
@@ -315,20 +309,17 @@ pub fn split_symbol(text: &str) -> (Option<IconName>, &str) {
 }
 
 /// Lowest level shown on a meter, in dBFS.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 const FLOOR_DB: f32 = -60.0;
 
 /// Release time constant of a meter, in seconds.
 const RELEASE_S: f32 = 0.3;
 
 /// Maps a linear peak to 0..=1 over -60..0 dBFS.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 pub fn level_to_fraction(peak: f32) -> f32 {
     ((gain_to_db(peak) - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
 }
 
 /// A meter's level text: "-∞ dB" below the floor, else one decimal.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 pub fn meter_text(shown: f32) -> String {
     let db = gain_to_db(shown);
     if db < FLOOR_DB {
@@ -339,7 +330,6 @@ pub fn meter_text(shown: f32) -> String {
 }
 
 /// `label`, a green bar at the level `shown` and its text in Geist Mono.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 9"))]
 pub fn meter(id: &'static str, label: &'static str, shown: f32, cx: &App) -> Block {
     let theme = cx.theme();
     h_flex()

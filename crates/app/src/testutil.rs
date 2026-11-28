@@ -62,6 +62,18 @@ pub fn open<V: Render + 'static>(
 /// folder, no automatic update check, no single-instance guard and not a first run. Headless
 /// windows have no Win32 handle, so there is no tray icon and nothing is shown or hidden.
 pub fn test_app(cx: &mut TestAppContext) -> (TempDir, AnyWindowHandle, Entity<VcApp>) {
+    app_in_window(cx, false)
+}
+
+/// [`test_app`] on a fresh install, which opens Help.
+pub fn first_run_app(cx: &mut TestAppContext) -> (TempDir, AnyWindowHandle, Entity<VcApp>) {
+    app_in_window(cx, true)
+}
+
+fn app_in_window(
+    cx: &mut TestAppContext,
+    first_run: bool,
+) -> (TempDir, AnyWindowHandle, Entity<VcApp>) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     cx.update(gpui_kit::init);
     let tmp = TempDir::new(&format!("app-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -72,7 +84,7 @@ pub fn test_app(cx: &mut TestAppContext) -> (TempDir, AnyWindowHandle, Entity<Vc
         config,
         notes: Vec::new(),
         instance: None,
-        first_run: false,
+        first_run,
         launched: Instant::now(),
     };
     let (w, app) = open(cx, move |window, cx| VcApp::new(startup, window, cx));
@@ -85,7 +97,6 @@ pub fn click(cx: &mut TestAppContext, w: AnyWindowHandle, id: &str) {
 }
 
 /// Moves the pointer over `id`, then lets the tooltip delay pass.
-#[expect(dead_code, reason = "used by the help tests in step 7")]
 pub fn hover(cx: &mut TestAppContext, w: AnyWindowHandle, id: &str) {
     in_window(cx, w, |window, cx| window.hover(id.to_owned(), cx));
     cx.executor().advance_clock(TOOLTIP_WAIT);
@@ -94,7 +105,6 @@ pub fn hover(cx: &mut TestAppContext, w: AnyWindowHandle, id: &str) {
 }
 
 /// Presses `keys` ("f1", "ctrl-f1") at the current focus.
-#[expect(dead_code, reason = "used by the help tests in step 7")]
 pub fn press(cx: &mut TestAppContext, w: AnyWindowHandle, keys: &str) {
     in_window(cx, w, |window, cx| window.press(keys, cx));
 }

@@ -86,6 +86,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            help::ui::bind_keys(cx);
             if let Err(e) = theme::register_fonts(cx) {
                 tracing::error!("cannot load the Geist fonts: {e}");
             }

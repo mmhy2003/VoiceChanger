@@ -13,9 +13,9 @@ use futures::future::{Either, select};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::{
-    Context, ExternalPaths, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
-    div,
+    Context, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
+    Window, div,
 };
 use serde::{Deserialize, Serialize};
 use vc_audio::{
@@ -30,7 +30,7 @@ use vc_models::{Library, ModelEntry};
 use crate::convert::Converter;
 use crate::engine::{EngineProcessor, ErrorSlot};
 use crate::files;
-use crate::help::HelpState;
+use crate::help::{self, HelpState, ui::ToggleHelp};
 use crate::hotkey::{Combo, Hotkeys};
 use crate::import::{DropAction, DropRoute, Importer, Notice, classify_drop, route_drop};
 use crate::instance::Primary;
@@ -387,6 +387,8 @@ pub struct VcApp {
     instance: Option<Primary>,
     /// The window's handle and the end-session watch.
     window: MainWindow,
+    /// Keeps keyboard focus in the window, so F1 reaches the root when no control has it.
+    focus: FocusHandle,
     /// Keeps the tick task's channel open while the app lives.
     _waker: Waker,
     /// The tick task.
@@ -489,6 +491,8 @@ impl VcApp {
             this.update(cx, |app, cx| app.should_close(cx))
                 .unwrap_or(true)
         });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let start_minimised = startup.config.start_minimised;
         let mut app = Self {
             tab: Tab::default(),
@@ -536,6 +540,7 @@ impl VcApp {
             last_tick: Instant::now(),
             instance,
             window: main_window,
+            focus,
             _waker: waker,
             _ticker: None,
             _subscriptions: subscriptions,
@@ -1283,17 +1288,7 @@ impl VcApp {
             .border_color(cx.theme().border)
             .children(tabs)
             .child(div().flex_1())
-            .child(
-                Button::new("help-button")
-                    .label("? Help")
-                    .ghost()
-                    .selected(self.help.open)
-                    .tooltip("Open the guide (F1)")
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.help.toggle(app.tab);
-                        cx.notify();
-                    })),
-            )
+            .child(help::ui::tab_bar_button(self, cx))
     }
 
     /// The open tab's body: for now its title; the tab views are drawn again from step 9.
@@ -1334,8 +1329,11 @@ impl Render for VcApp {
             tracing::info!("window shown in {} ms", self.launched.elapsed().as_millis());
         }
         let status = self.status_snapshot().map(|s| status_bar::render(&s, cx));
+        let help_panel = self.help.open.then(|| help::ui::help_panel(self, cx));
         v_flex()
             .id("app")
+            .track_focus(&self.focus)
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -1343,6 +1341,12 @@ impl Render for VcApp {
             .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
                 app.handle_drops(paths.paths().to_vec());
                 cx.notify();
+            }))
+            .on_action(cx.listener(|app, _: &ToggleHelp, _, cx| {
+                if help::ui::f1_toggles(app.recording_hotkey) {
+                    app.help.toggle(app.tab);
+                    cx.notify();
+                }
             }))
             .children(update::ui::banner(self, cx))
             .child(self.tab_bar(cx))
@@ -1355,6 +1359,7 @@ impl Render for VcApp {
                     .child(self.tab_body()),
             )
             .children(status)
+            .children(help_panel)
     }
 }
 

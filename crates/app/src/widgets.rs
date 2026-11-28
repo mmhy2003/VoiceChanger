@@ -18,7 +18,7 @@ use gpui_kit::{
 use vc_audio::gain_to_db;
 
 use crate::app::VcApp;
-use crate::help::Topic;
+use crate::help::{self, Topic};
 use crate::theme::{self, MONO};
 
 /// A block with an id that tests can find.
@@ -50,14 +50,16 @@ pub fn card(
                 .child(title.to_uppercase()),
         )
         .children(help.map(|topic| {
-            Button::new(help_id(topic))
+            let id = help_id(topic);
+            let button = Button::new(id.clone())
                 .label("?")
                 .ghost()
                 .xsmall()
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.help.open_on(topic);
                     cx.notify();
-                }))
+                }));
+            help::ui::text_tip(&id, button, format!("Open Help on {}", topic.title()))
         }));
     v_flex()
         .id(id)
@@ -82,7 +84,6 @@ fn help_id(topic: Topic) -> String {
 
 /// A non-modal panel floating at the top right, titled `title`, whose ✕ (`<id>-close`) runs
 /// `on_close`. The rest of the window stays usable.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 7"))]
 pub fn panel(
     id: &'static str,
     title: SharedString,

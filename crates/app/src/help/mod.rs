@@ -1,7 +1,5 @@
 //! In-app help: the guide's topics and entries, their ranges, and whether the Help window is open.
 
-#![expect(dead_code, reason = "drawn again in step 7")]
-
 use std::ops::RangeInclusive;
 
 use vc_engine::StreamSettings;

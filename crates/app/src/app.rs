@@ -39,7 +39,7 @@ use crate::paths::AppDirs;
 use crate::source::{VoiceSource, restart_source, start_source, wanted_source};
 use crate::status_bar::{self, StatusSnapshot};
 use crate::switch::{PendingSwitch, SwitchPlan, pitch_for, plan_switch};
-use crate::tabs::convert::ConvertUi;
+use crate::tabs::convert::{self, ConvertUi, ConvertWidgets};
 use crate::tabs::models::{self, ModelsUi, ModelsWidgets};
 use crate::tabs::voice::{self, VoiceWidgets, start_hint};
 use crate::theme;
@@ -360,6 +360,8 @@ pub struct VcApp {
     pub(crate) models_ui: ModelsUi,
     /// The Models tab's rename and default-pitch fields.
     pub(crate) models_widgets: ModelsWidgets,
+    /// The Convert tab's name and pitch fields.
+    pub(crate) convert_widgets: ConvertWidgets,
     /// The Voice tab's Model list and sliders.
     pub(crate) voice_widgets: VoiceWidgets,
     /// The global Start/Stop hotkey.
@@ -483,6 +485,7 @@ impl VcApp {
         theme::follow_system(window, cx);
         let voice_widgets = VoiceWidgets::new(window, cx);
         let models_widgets = ModelsWidgets::new(window, cx);
+        let convert_widgets = ConvertWidgets::new(window, cx);
         let mut subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::follow_system(window, cx);
@@ -494,6 +497,7 @@ impl VcApp {
         ];
         subscriptions.extend(voice_widgets.subscribe(window, cx));
         subscriptions.extend(models_widgets.subscribe(window, cx));
+        subscriptions.extend(convert_widgets.subscribe(window, cx));
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |app, cx| app.should_close(cx))
@@ -536,6 +540,7 @@ impl VcApp {
             import_pick_rx: None,
             models_ui: ModelsUi::default(),
             models_widgets,
+            convert_widgets,
             voice_widgets,
             hotkeys,
             recording_hotkey: false,
@@ -1212,6 +1217,7 @@ impl VcApp {
         self.poll_switch();
         self.poll_import();
         models::poll_icon_pick(self);
+        convert::poll_picks(self);
         self.poll_convert();
         self.poll_updates(cx);
         self.poll_tray(cx);
@@ -1299,8 +1305,8 @@ impl VcApp {
             .child(help::ui::tab_bar_button(self, cx))
     }
 
-    /// The open tab's body. The Voice and Models tabs are drawn; the others show their title
-    /// until their views are drawn again in steps 11 and 12.
+    /// The open tab's body. The Voice, Models and Convert tabs are drawn; Settings shows its
+    /// title until its view is drawn again in step 12.
     fn tab_body(
         &mut self,
         window: &mut Window,
@@ -1318,6 +1324,10 @@ impl VcApp {
             Tab::Models => {
                 ModelsWidgets::sync(self, window, cx);
                 body.child(models::render(self, cx))
+            }
+            Tab::Convert => {
+                ConvertWidgets::sync(self, window, cx);
+                body.child(convert::render(self, window, cx))
             }
             _ => body.child(self.tab.label()),
         }

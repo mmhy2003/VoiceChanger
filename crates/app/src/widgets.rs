@@ -222,14 +222,12 @@ pub fn labelled_slider(
 }
 
 /// The trimmed whole number in `text`, clamped to `range`.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 10"))]
 pub fn parse_number(text: &str, range: &RangeInclusive<i32>) -> Option<i32> {
     let n = text.trim().parse::<i32>().ok()?;
     Some(n.clamp(*range.start(), *range.end()))
 }
 
 /// `value` moved by `delta`, clamped to `range`.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 10"))]
 pub fn step_number(value: i32, delta: i32, range: &RangeInclusive<i32>) -> i32 {
     value
         .saturating_add(delta)
@@ -239,7 +237,6 @@ pub fn step_number(value: i32, delta: i32, range: &RangeInclusive<i32>) -> i32 {
 /// A small number input with − (`<id>-dec`) and + (`<id>-inc`). The buttons emit
 /// [`NumberInputEvent::Step`] on `state`, as the Up and Down keys do; its owner applies
 /// [`step_number`] and [`parse_number`].
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 10"))]
 pub fn number_field(
     id: impl Into<ElementId>,
     state: &Entity<InputState>,
@@ -273,7 +270,7 @@ pub fn number_field(
 }
 
 /// `text` with its leading symbol drawn as an icon.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 10"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn in step 12"))]
 pub fn icon_text(text: &str) -> Div {
     let (icon, rest) = split_symbol(text);
     h_flex()
@@ -283,7 +280,7 @@ pub fn icon_text(text: &str) -> Div {
 }
 
 /// Symbols that start a label and are drawn as icons, because Geist has no glyph for them.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 10"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn in step 12"))]
 pub const SYMBOL_ICONS: [(char, IconName); 7] = [
     ('⏶', IconName::ChevronUp),
     ('⏷', IconName::ChevronDown),
@@ -296,7 +293,7 @@ pub const SYMBOL_ICONS: [(char, IconName); 7] = [
 
 /// Splits a leading symbol of [`SYMBOL_ICONS`] off `text`: its icon and the rest, without the
 /// spaces after the symbol. Text without one gives `(None, text)`.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 10"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn in step 12"))]
 pub fn split_symbol(text: &str) -> (Option<IconName>, &str) {
     let mut chars = text.chars();
     let icon = chars

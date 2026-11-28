@@ -72,7 +72,6 @@ pub enum Notice {
 }
 
 /// The text of the Open in Convert notice.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 10"))]
 pub fn offer_convert_text(path: &Path) -> String {
     format!(
         "\"{}\" is a PyTorch model. Convert it to ONNX first.",
@@ -99,7 +98,6 @@ enum Step {
         src: PathBuf,
         rx: Receiver<Result<ModelMeta, String>>,
     },
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 10"))]
     NeedRate {
         src: PathBuf,
         f0: bool,
@@ -138,7 +136,6 @@ impl Importer {
     }
 
     /// The file whose sample rate the user must pick.
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 10"))]
     pub fn needs_rate(&self) -> Option<&Path> {
         match &self.step {
             Step::NeedRate { src, .. } => Some(src),
@@ -147,7 +144,6 @@ impl Importer {
     }
 
     /// Imports the waiting file at `sample_rate`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 10"))]
     pub fn choose_rate(&mut self, sample_rate: u32, library: &Library) {
         if let Step::NeedRate { src, f0 } = std::mem::replace(&mut self.step, Step::Idle) {
             self.step = copying(src, sample_rate, f0, library);
@@ -155,7 +151,6 @@ impl Importer {
     }
 
     /// Skips the waiting file.
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 10"))]
     pub fn cancel_rate(&mut self) {
         if matches!(self.step, Step::NeedRate { .. }) {
             self.step = Step::Idle;

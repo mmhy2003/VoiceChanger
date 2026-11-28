@@ -19,3 +19,13 @@ ignore-dev-dependencies = true
 # Same exception as deny.toml: dirs -> dirs-sys -> option-ext, used unmodified.
 [option-ext]
 accepted = ["MPL-2.0"]
+
+# Same exceptions as deny.toml: gpui-component -> enum-iterator (0BSD) and notify (CC0-1.0).
+[enum-iterator]
+accepted = ["0BSD"]
+
+[enum-iterator-derive]
+accepted = ["0BSD"]
+
+[notify]
+accepted = ["CC0-1.0"]

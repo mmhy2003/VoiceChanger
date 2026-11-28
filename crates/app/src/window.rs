@@ -450,4 +450,117 @@ mod tests {
             pump(&mut probe);
         }
     }
+
+    /// Fails if GPUI stops running timers and foreground tasks while its window is hidden
+    /// with `ShowWindow`, which is how the app sits in the tray.
+    /// GPUI starts one platform per process here: keep this the only test that makes a real
+    /// `gpui_kit::application()`.
+    #[test]
+    fn hidden_gpui_window_runs_timers_and_tasks() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use futures::StreamExt;
+        use gpui_kit::{AppContext, IntoElement, Render, WindowOptions, div};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
+
+        const ROUNDS: u32 = 3;
+
+        struct Blank;
+
+        impl Render for Blank {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        #[derive(Default)]
+        struct Seen {
+            hwnd: Cell<Option<isize>>,
+            hidden_while_running: Cell<bool>,
+            timers: Cell<u32>,
+            messages: Cell<u32>,
+            visible_again: Cell<bool>,
+        }
+
+        let seen = Rc::new(Seen::default());
+        let probe = Rc::clone(&seen);
+        gpui_kit::application().run(move |cx| {
+            gpui_kit::init(cx);
+            let (window, _) =
+                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Blank))
+                    .expect("a GPUI window");
+            let hwnd = window
+                .update(cx, |_, window, _| hwnd_of(window))
+                .expect("the window is open");
+            probe.hwnd.set(hwnd);
+            let Some(hwnd) = hwnd else {
+                cx.quit();
+                return;
+            };
+            // SAFETY: the window belongs to this thread.
+            unsafe { ShowWindow(hwnd as HWND, SW_HIDE) };
+
+            let seen = Rc::clone(&probe);
+            let timers = cx.spawn(async move |cx| {
+                for _ in 0..ROUNDS {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
+                    seen.timers.set(seen.timers.get() + 1);
+                }
+            });
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+            let seen = Rc::clone(&probe);
+            let messages = cx.spawn(async move |_| {
+                while seen.messages.get() < ROUNDS && rx.next().await.is_some() {
+                    seen.messages.set(seen.messages.get() + 1);
+                }
+            });
+            std::thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    std::thread::sleep(Duration::from_millis(5));
+                    let _ = tx.unbounded_send(());
+                }
+            });
+
+            let seen = Rc::clone(&probe);
+            cx.spawn(async move |cx| {
+                timers.await;
+                messages.await;
+                // SAFETY: takes any handle value, also one whose window is gone.
+                seen.hidden_while_running
+                    .set(unsafe { IsWindowVisible(hwnd as HWND) } == 0);
+                // SAFETY: the window belongs to this thread.
+                unsafe { ShowWindow(hwnd as HWND, SW_SHOW) };
+                // SAFETY: as above.
+                seen.visible_again
+                    .set(unsafe { IsWindowVisible(hwnd as HWND) } != 0);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+            // A stuck task fails the asserts below instead of hanging the test run.
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        assert!(seen.hwnd.get().is_some(), "GPUI gave no Win32 handle");
+        assert_eq!(seen.timers.get(), ROUNDS, "timers ran while hidden");
+        assert_eq!(
+            seen.messages.get(),
+            ROUNDS,
+            "the channel woke a task while hidden"
+        );
+        assert!(seen.hidden_while_running.get(), "the window stayed hidden");
+        assert!(seen.visible_again.get(), "SW_SHOW showed the window again");
+    }
 }

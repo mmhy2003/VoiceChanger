@@ -7,6 +7,11 @@ and the project uses `X.Y.Z` versions as described in [AGENTS.md](AGENTS.md).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-28
+
+### Changed
+- The window is drawn with GPUI and GPUI Kit instead of egui: a card layout with a cyberpunk theme that follows the Windows light/dark setting, the Geist fonts, icons instead of text symbols, and Help, About and Update as panels inside the window. Every control, text, shortcut and setting is kept. The window now opens at 760×600 and needs a graphics card with DirectX 11.
+
 ## [1.3.0] - 2026-11-15
 
 ### Added

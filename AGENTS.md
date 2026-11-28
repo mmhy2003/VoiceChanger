@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Project
-Open-source real-time voice changer for Windows (x64 only). Rust + egui (eframe).
+Open-source real-time voice changer for Windows (x64 only). Rust + GPUI with GPUI Kit (gpui-kit).
 Uses RVC v2 models in ONNX format via ONNX Runtime (`ort`, DirectML/CUDA/CPU)
 and outputs to a virtual audio cable. A Convert tab turns PyTorch `.pth`
 RVC v2 models into ONNX without Python. Released with an Inno Setup installer
@@ -20,6 +20,9 @@ through GitHub Releases.
 - `.pth` files are untrusted. Read them only with the restricted unpickler in
   `crates/convert`; never add code that executes pickle contents.
 - New dependencies must pass `cargo deny check` (licence and advisories).
+- UI text must be drawable with the bundled Geist / Geist Mono
+  (crates/app/src/glyphs.rs checks it); symbols such as ⏶ ⚠ ★ are drawn as
+  GPUI Kit icons.
 
 ## Branches
 - `develop`: development. Feature/fix branches start here and PRs target it.

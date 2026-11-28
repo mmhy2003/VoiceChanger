@@ -27,3 +27,9 @@ Pitch estimator from lj1995/VoiceConversionWebUI, MIT licence. https://huggingfa
 Used to read and write ONNX models in the Convert tab. From the ONNX project, Apache-2.0. https://github.com/onnx/onnx
 
 <!-- licence: onnx-proto -->
+
+## Geist and Geist Mono 1.9.2 (embedded in voicechanger.exe)
+
+Geist and Geist Mono typefaces by Vercel, SIL Open Font License 1.1. https://github.com/vercel/geist-font/releases/tag/v1.9.2
+
+<!-- licence: geist -->

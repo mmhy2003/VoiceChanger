@@ -3,9 +3,13 @@
 
 use std::time::Duration;
 
-use eframe::egui;
+use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div};
 
-use crate::help::{self, Id};
+use crate::help::Id;
+use crate::help::ui::tip;
+use crate::theme::MONO;
 
 /// What the status bar shows, read once per frame while running.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,7 +52,7 @@ pub fn inference_text(s: &StatusSnapshot) -> String {
     )
 }
 
-/// All parts joined by " · ", as `show` lays them out.
+/// All parts joined by " · ", as `render` lays them out.
 #[cfg(test)]
 pub fn status_text(s: &StatusSnapshot) -> String {
     parts(s)
@@ -66,24 +70,34 @@ pub fn ratio_warn(s: &StatusSnapshot) -> bool {
     s.ratio > RATIO_WARN
 }
 
-/// Draws the parts in one row, warnings in the theme's warning colour, each with its tip.
-pub fn show(ui: &mut egui::Ui, s: &StatusSnapshot) {
-    let warn_color = ui.visuals().warn_fg_color;
-    ui.horizontal(|ui| {
-        for (i, (text, warn, help)) in parts(s).into_iter().enumerate() {
-            if i > 0 {
-                ui.label(SEPARATOR.trim());
-            }
-            let resp = if warn {
-                ui.colored_label(warn_color, text)
-            } else {
-                ui.label(text)
-            };
-            if let Some(id) = help {
-                help::ui::tip(resp, id);
-            }
+/// The parts in one row in Geist Mono, warnings in the theme's warning colour, each with its
+/// tip (`status-<i>-tip-target`).
+pub fn render(s: &StatusSnapshot, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let mut row = h_flex()
+        .id("status-bar")
+        .flex_wrap()
+        .gap_x_2()
+        .px_3()
+        .py_1()
+        .border_t_1()
+        .border_color(theme.border)
+        .font_family(MONO)
+        .text_xs()
+        .text_color(theme.muted_foreground);
+    for (i, (text, warn, help)) in parts(s).into_iter().enumerate() {
+        if i > 0 {
+            row = row.child(SEPARATOR.trim());
         }
-    });
+        let part = div()
+            .child(text)
+            .when(warn, |part| part.text_color(theme.warning));
+        row = match help {
+            Some(id) => row.child(tip(&format!("status-{i}"), part, id)),
+            None => row.child(part),
+        };
+    }
+    row
 }
 
 const SEPARATOR: &str = " · ";
@@ -125,7 +139,10 @@ fn ms(d: Duration) -> u128 {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{Context, Render, TestAppContext, Window};
+
     use super::*;
+    use crate::testutil::{hover, open, shown};
 
     fn snapshot() -> StatusSnapshot {
         StatusSnapshot {
@@ -218,6 +235,26 @@ mod tests {
         };
         assert_eq!(latency_text(&s), "Latency 480 ms");
         assert_eq!(inference_text(&s), "Inference 139 ms / 250 ms (56%)");
+    }
+
+    struct Bar(StatusSnapshot);
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            render(&self.0, cx)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn parts_have_tips(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (w, _) = open(cx, |_, _| Bar(snapshot()));
+        for i in 0..5 {
+            let target = format!("status-{i}-tip-target");
+            assert!(shown(cx, w, &target), "{target}");
+            hover(cx, w, &target);
+            assert!(shown(cx, w, "tip"), "{target} shows its tip");
+        }
     }
 
     #[test]

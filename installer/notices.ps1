@@ -11,6 +11,7 @@ $licences = [ordered]@{
     'onnxruntime' = 'vendor\licences\onnxruntime.txt'
     'DirectML'    = 'vendor\licences\DirectML.txt'
     'onnx-proto'  = 'crates\convert\proto\LICENSE'
+    'geist'       = 'assets\fonts\OFL.txt'
 }
 
 if (-not (Get-Command cargo-about -ErrorAction SilentlyContinue)) {

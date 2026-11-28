@@ -21,6 +21,7 @@ mod switch;
 mod tabs;
 #[cfg(test)]
 mod testutil;
+mod theme;
 mod tray;
 mod update;
 mod widgets;

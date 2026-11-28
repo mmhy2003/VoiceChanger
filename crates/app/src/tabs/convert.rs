@@ -1,17 +1,15 @@
 //! Convert tab: choose a PyTorch model, check what it holds, convert it into the library, then use
 //! or export it.
+#![expect(dead_code, reason = "drawn again in step 11")]
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use eframe::egui;
 use vc_convert::Inspection;
-use vc_models::PITCH_RANGE;
 
 use crate::app::{Tab, VcApp};
-use crate::convert::{Form, State, file_name, overall, stage_label};
+use crate::convert::{Form, State};
 use crate::files;
-use crate::help::{self, Id, Topic};
 use crate::tabs::voice::khz;
 
 /// The Convert tab's open pickers.
@@ -44,180 +42,6 @@ enum Action {
     Export(String),
     Another,
     OpenLogs,
-}
-
-pub fn show(ui: &mut egui::Ui, app: &mut VcApp) {
-    help::ui::heading(ui, &mut app.help, "Convert", Topic::Convert);
-    poll_picks(app);
-
-    let picking = app.convert_ui.pick_rx.is_some();
-    let picking_icon = app.convert_ui.icon_pick_rx.is_some();
-    let picking_export = app.convert_ui.export_pick_rx.is_some();
-    let mut action = None;
-    match &mut app.converter.state {
-        State::Empty => choose(ui, picking, &mut action),
-        State::Inspecting { path, .. } => {
-            choose(ui, picking, &mut action);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(format!("Reading {}…", file_name(path)));
-            });
-        }
-        State::Ready { inspection, form } => {
-            summary(ui, inspection);
-            form_ui(ui, form, picking_icon, &mut action);
-            if help::ui::tip(
-                ui.add_enabled(!form.name.trim().is_empty(), egui::Button::new("Convert")),
-                Id::ConvertButton,
-            )
-            .clicked()
-            {
-                action = Some(Action::Convert);
-            }
-        }
-        State::Converting {
-            inspection,
-            form,
-            progress,
-            ..
-        } => {
-            summary(ui, inspection);
-            ui.add_enabled_ui(false, |ui| form_ui(ui, form, true, &mut action));
-            ui.label(stage_label(progress.stage));
-            ui.add(egui::ProgressBar::new(overall(*progress)).show_percentage());
-            if ui.button("Cancel").clicked() {
-                action = Some(Action::Cancel);
-            }
-        }
-        State::Done {
-            id,
-            name,
-            note,
-            export_rx,
-        } => {
-            ui.label(format!("Added \"{name}\" to your models."));
-            if let Some(note) = note {
-                ui.label(note.as_str());
-            }
-            ui.horizontal(|ui| {
-                if help::ui::tip(ui.button("Use now"), Id::AfterConvert).clicked() {
-                    action = Some(Action::UseNow(id.clone()));
-                }
-                if help::ui::tip(ui.button("Show in Models"), Id::AfterConvert).clicked() {
-                    action = Some(Action::ShowModels);
-                }
-                let exporting = export_rx.is_some() || picking_export;
-                if help::ui::tip(
-                    ui.add_enabled(!exporting, egui::Button::new("Export .onnx…")),
-                    Id::AfterConvert,
-                )
-                .clicked()
-                {
-                    action = Some(Action::Export(id.clone()));
-                }
-                if help::ui::tip(
-                    ui.add_enabled(!picking, egui::Button::new("Convert another…")),
-                    Id::AfterConvert,
-                )
-                .clicked()
-                {
-                    action = Some(Action::Another);
-                }
-                if export_rx.is_some() {
-                    ui.spinner();
-                }
-            });
-        }
-        State::Problem { file, message } => {
-            ui.label(file.as_str());
-            ui.colored_label(ui.visuals().error_fg_color, message.as_str());
-            ui.horizontal(|ui| {
-                if ui.button("Open logs folder").clicked() {
-                    action = Some(Action::OpenLogs);
-                }
-                if help::ui::tip(
-                    ui.add_enabled(!picking, egui::Button::new("Choose another file…")),
-                    Id::ChooseFile,
-                )
-                .clicked()
-                {
-                    action = Some(Action::Choose);
-                }
-            });
-        }
-    }
-    if let Some(action) = action {
-        apply(app, action);
-    }
-}
-
-/// Choose file… and the drop hint.
-fn choose(ui: &mut egui::Ui, picking: bool, action: &mut Option<Action>) {
-    ui.horizontal(|ui| {
-        if help::ui::tip(
-            ui.add_enabled(!picking, egui::Button::new("Choose file…")),
-            Id::ChooseFile,
-        )
-        .clicked()
-        {
-            *action = Some(Action::Choose);
-        }
-        ui.label("or drop a .pth or .zip file on the window");
-    });
-}
-
-/// What the file holds, one row per line of [`summary_lines`].
-fn summary(ui: &mut egui::Ui, inspection: &Inspection) {
-    egui::Grid::new("convert-summary")
-        .num_columns(2)
-        .show(ui, |ui| {
-            for (label, value) in summary_lines(inspection) {
-                ui.label(label);
-                ui.label(value);
-                ui.end_row();
-            }
-        });
-    ui.separator();
-}
-
-/// Name, default pitch and icon of the new model.
-fn form_ui(ui: &mut egui::Ui, form: &mut Form, picking_icon: bool, action: &mut Option<Action>) {
-    egui::Grid::new("convert-form")
-        .num_columns(2)
-        .show(ui, |ui| {
-            help::ui::tip(ui.label("Name"), Id::ConvertForm);
-            help::ui::tip(
-                ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(200.0)),
-                Id::ConvertForm,
-            );
-            ui.end_row();
-
-            help::ui::tip(ui.label("Default pitch"), Id::ConvertForm);
-            help::ui::tip(
-                ui.add(egui::DragValue::new(&mut form.pitch).range(PITCH_RANGE)),
-                Id::ConvertForm,
-            );
-            ui.end_row();
-
-            help::ui::tip(ui.label("Icon"), Id::ConvertForm);
-            ui.horizontal(|ui| {
-                if help::ui::tip(
-                    ui.add_enabled(!picking_icon, egui::Button::new("Choose…")),
-                    Id::ConvertForm,
-                )
-                .clicked()
-                {
-                    *action = Some(Action::PickIcon);
-                }
-                if let Some(icon) = &form.icon {
-                    ui.label(file_name(icon));
-                    if ui.button("Clear").clicked() {
-                        *action = Some(Action::ClearIcon);
-                    }
-                }
-            });
-            ui.end_row();
-        });
 }
 
 /// The form of the file being read or converted, if any.

@@ -1,14 +1,22 @@
-//! Top-level app state and the tab bar.
+//! Top-level app state, its tick loop, the tab bar and closing to the tray.
 
 use std::any::Any;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use futures::future::{Either, select};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
+use gpui_kit::{
+    Context, ExternalPaths, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    div,
+};
 use serde::{Deserialize, Serialize};
 use vc_audio::{
     AudioControl, DeviceList, DeviceRef, Endpoint, Passthrough, Processor, Selection, SessionInfo,
@@ -22,7 +30,7 @@ use vc_models::{Library, ModelEntry};
 use crate::convert::Converter;
 use crate::engine::{EngineProcessor, ErrorSlot};
 use crate::files;
-use crate::help::{self, HelpState};
+use crate::help::HelpState;
 use crate::hotkey::{Combo, Hotkeys};
 use crate::import::{DropAction, DropRoute, Importer, Notice, classify_drop, route_drop};
 use crate::instance::Primary;
@@ -31,19 +39,19 @@ use crate::paths::AppDirs;
 use crate::source::{VoiceSource, restart_source, start_source, wanted_source};
 use crate::status_bar::{self, StatusSnapshot};
 use crate::switch::{PendingSwitch, SwitchPlan, pitch_for, plan_switch};
-use crate::tabs;
 use crate::tabs::convert::ConvertUi;
 use crate::tabs::models::ModelsUi;
 use crate::tabs::voice::start_hint;
+use crate::theme;
 use crate::tray::{CloseAction, Tray, TrayCommand, close_action, tray_state};
 use crate::update::client::LATEST_URL;
-use crate::update::schedule::{check_due, next_check, unix_now};
+use crate::update::schedule::{check_due, unix_now};
 use crate::update::state::{Action, Phase, UpdateState};
 use crate::update::version::Version;
 use crate::update::worker::{Command, Updater, WorkerConfig};
 use crate::update::{self, install};
 use crate::widgets::MeterState;
-use crate::window::{self, MainWindow};
+use crate::window::{self, MainWindow, Show, WakeRx, Waker};
 
 /// Window title, including the app version.
 pub fn window_title() -> String {
@@ -124,6 +132,48 @@ impl Tab {
             Tab::Settings => "Settings",
         }
     }
+
+    /// The tab's element ids start with this: `tab-<slug>` in the tab bar, `<slug>-body`.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Tab::Voice => "voice",
+            Tab::Models => "models",
+            Tab::Convert => "convert",
+            Tab::Settings => "settings",
+        }
+    }
+}
+
+/// How long the tick task waits: about 30 Hz while the window shows a running session, 10 Hz
+/// while it shows background work, and twice a second otherwise (also in the tray).
+pub fn tick_interval(visible: bool, running: bool, busy: bool) -> Duration {
+    match (visible, running, busy) {
+        (true, true, _) => Duration::from_millis(33),
+        (true, false, true) => Duration::from_millis(100),
+        _ => Duration::from_millis(500),
+    }
+}
+
+/// Whether a tick redraws the window: never while it is hidden; otherwise while something
+/// moves (meters, progress), after a wake, or when something shown changed.
+pub fn needs_render(visible: bool, running: bool, busy: bool, woken: bool, changed: bool) -> bool {
+    visible && (running || busy || woken || changed)
+}
+
+/// The longest step a meter decays by in one tick, in seconds.
+const MAX_DT: f32 = 0.5;
+
+/// What a tick compares before and after its polls to know whether the window must redraw.
+#[derive(Clone, Debug, PartialEq)]
+struct Shown {
+    tab: Tab,
+    banner: Option<String>,
+    notices: usize,
+    update_banner: Option<String>,
+    update_open: bool,
+    model_label: String,
+    pending: bool,
+    help_open: bool,
 }
 
 /// Execution provider picked in Settings → Performance.
@@ -255,7 +305,7 @@ impl AppState {
     }
 }
 
-/// The eframe application.
+/// The application: all state, owned by the UI thread. GPUI draws it as the window's view.
 pub struct VcApp {
     pub(crate) tab: Tab,
     pub(crate) state: AppState,
@@ -314,6 +364,7 @@ pub struct VcApp {
     pub(crate) recording_hotkey: bool,
     /// Why the hotkey could not be parsed, recorded or registered.
     pub(crate) hotkey_error: Option<String>,
+    #[expect(dead_code, reason = "drawn again in step 12")]
     pub(crate) show_about: bool,
     /// The Help window: open or not and on which topic.
     pub(crate) help: HelpState,
@@ -323,18 +374,33 @@ pub struct VcApp {
     pub(crate) updater: Updater,
     /// When the window opened; the first automatic check waits a moment after it.
     started: Instant,
+    /// When `main` started, for the start-up time in the log.
+    launched: Instant,
+    /// The first frame was drawn and its time logged.
+    drawn: bool,
+    /// When the last tick ran; meters decay by the time since.
+    last_tick: Instant,
+    /// The selection and provider the last tick saw; a change restarts or reloads.
+    seen_selection: Selection,
+    seen_provider: Provider,
     /// The single-instance guard; it hears a second launch.
     instance: Option<Primary>,
-    /// Wakes the hidden window and notices Windows ending the session.
+    /// The window's handle and the end-session watch.
     window: MainWindow,
+    /// Keeps the tick task's channel open while the app lives.
+    _waker: Waker,
+    /// The tick task.
+    _ticker: Option<Task<()>>,
+    /// The theme follows Windows' light/dark setting; quitting runs `shutdown`.
+    _subscriptions: Vec<Subscription>,
     /// The tray icon and its menu; `None` when it could not be made, and after exit.
     tray: Option<Tray>,
     /// The window is hidden and only the tray icon shows.
-    in_tray: bool,
+    pub(crate) in_tray: bool,
     /// The app is exiting: the next close request is not turned into "hide".
     quitting: bool,
-    /// "Start in the tray": hide the window once its first frame has minimised it.
-    start_in_tray: bool,
+    /// `shutdown` has run.
+    shut_down: bool,
 }
 
 /// What `main` hands the app: its folders, the loaded settings, any notes from loading them and
@@ -345,19 +411,15 @@ pub struct Startup {
     pub notes: Vec<String>,
     pub instance: Option<Primary>,
     pub first_run: bool,
+    /// When `main` started.
+    pub launched: Instant,
 }
 
 impl VcApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
+    /// Builds the app in its window, starts the tick task and shows the window, unless it
+    /// starts in the tray.
+    pub fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let first_run = startup.first_run;
-        // egui 0.32's ViewportBuilder cannot open minimised; the command runs after the first frame.
-        // With a tray icon the window is hidden on the next frame.
-        if startup.config.start_minimised {
-            cc.egui_ctx
-                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
-        // Model icons are read from file:// URIs.
-        egui_extras::install_image_loaders(&cc.egui_ctx);
         let shared = Arc::new(Shared::new());
         let audio = AudioControl::spawn(shared.clone());
         let state = AppState::from_config(audio.list().unwrap_or_default(), &startup.config);
@@ -369,11 +431,14 @@ impl VcApp {
             .chain(&state.notes)
             .map(String::as_str)
             .collect();
-        let hwnd = window::hwnd_of(cc);
-        let window = MainWindow::new(&cc.egui_ctx, hwnd);
-        let waker = window.waker();
-        // The window is never hidden without a tray icon and a ticker to bring it back.
-        let tray = if window.can_hide() {
+        let hwnd = window::hwnd_of(window);
+        if let Some(hwnd) = hwnd {
+            window::set_icon(hwnd);
+        }
+        let (waker, wake_rx) = window::waker();
+        let main_window = MainWindow::new(hwnd, waker.clone());
+        // The window is never hidden without a tray icon and a handle to bring it back.
+        let tray = if main_window.can_hide() {
             Tray::new(waker.clone())
                 .inspect_err(|e| tracing::error!("no tray icon: {e}"))
                 .ok()
@@ -381,7 +446,6 @@ impl VcApp {
             tracing::warn!("no window handle: closing the window exits the app");
             None
         };
-        let start_in_tray = startup.config.start_minimised && tray.is_some();
         let mut hotkeys = Hotkeys::new(waker.clone());
         // A saved hotkey that fails is kept, so it is tried again next launch.
         let hotkey_error = startup.config.hotkey.as_deref().and_then(|s| {
@@ -400,6 +464,7 @@ impl VcApp {
                 tracing::warn!("cannot listen for a second launch: {e}");
             }
         }
+        let update_waker = waker.clone();
         let updater = Updater::spawn(
             WorkerConfig {
                 latest_url: LATEST_URL.into(),
@@ -407,10 +472,28 @@ impl VcApp {
                 current: Version::current(),
                 running_exe: std::env::current_exe().ok(),
             },
-            Box::new(move || waker.wake()),
+            Box::new(move || update_waker.wake()),
         );
+        theme::follow_system(window, cx);
+        let subscriptions = vec![
+            cx.observe_window_appearance(window, |_, window, cx| {
+                theme::follow_system(window, cx);
+            }),
+            cx.on_app_quit(|app, _| {
+                app.shutdown();
+                async {}
+            }),
+        ];
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |app, cx| app.should_close(cx))
+                .unwrap_or(true)
+        });
+        let start_minimised = startup.config.start_minimised;
         let mut app = Self {
             tab: Tab::default(),
+            seen_selection: state.selection.clone(),
+            seen_provider: state.perf.provider(),
             state,
             audio,
             session_info: None,
@@ -448,12 +531,18 @@ impl VcApp {
             updates: UpdateState::default(),
             updater,
             started: Instant::now(),
+            launched: startup.launched,
+            drawn: false,
+            last_tick: Instant::now(),
             instance,
-            window,
+            window: main_window,
+            _waker: waker,
+            _ticker: None,
+            _subscriptions: subscriptions,
             tray,
             in_tray: false,
             quitting: false,
-            start_in_tray,
+            shut_down: false,
         };
         // Load the last model; the app never starts streaming by itself.
         if let Some(id) = app.prefs.last_model.clone()
@@ -466,10 +555,24 @@ impl VcApp {
             let cfg = app.state.to_config(&app.prefs);
             app.write_config(cfg);
         }
+        app._ticker = Some(spawn_ticker(wake_rx, cx));
+        if start_minimised && app.tray.is_some() {
+            // The window was opened hidden and stays so; the tray icon brings it up.
+            app.in_tray = true;
+        } else if let Some(hwnd) = hwnd {
+            let how = if start_minimised {
+                Show::Minimised
+            } else {
+                Show::Normal
+            };
+            // Once the window is built, so it shows its first frame.
+            cx.defer_in(window, move |_, _, _| window::show(hwnd, how));
+        }
         app
     }
 
     /// Opens the Import… picker; its answer is polled in `update`.
+    #[expect(dead_code, reason = "drawn again in step 10")]
     pub(crate) fn pick_import(&mut self) {
         self.import_pick_rx = Some(files::pick_file(
             "Import a voice model",
@@ -489,9 +592,8 @@ impl VcApp {
 
     /// Takes files dropped on the window. A PyTorch file dropped on the Convert tab is converted;
     /// anything else opens the Models tab.
-    fn handle_drops(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        for path in dropped.into_iter().filter_map(|f| f.path) {
+    pub(crate) fn handle_drops(&mut self, dropped: Vec<PathBuf>) {
+        for path in dropped {
             match route_drop(self.tab == Tab::Convert, &path) {
                 DropRoute::Convert(path) => self.convert_file = Some(path),
                 DropRoute::Library(path) => {
@@ -546,6 +648,7 @@ impl VcApp {
 
     /// Makes the original voice the active choice. The loaded pipeline stays in the slot, so
     /// picking its model again is instant.
+    #[expect(dead_code, reason = "drawn again in step 9")]
     pub(crate) fn select_original(&mut self) {
         self.prefs.last_model = None;
         self.bypass = false;
@@ -661,6 +764,7 @@ impl VcApp {
     }
 
     /// Saves the pitch slider's value for the active model.
+    #[expect(dead_code, reason = "drawn again in step 9")]
     pub(crate) fn pitch_changed(&mut self) {
         if let Some(id) = &self.prefs.last_model {
             self.prefs
@@ -872,23 +976,23 @@ impl VcApp {
     }
 
     /// Carries out what the update state asked for.
-    pub(crate) fn run_update_action(&mut self, ctx: &egui::Context, action: Option<Action>) {
+    pub(crate) fn run_update_action(&mut self, action: Option<Action>, cx: &mut Context<Self>) {
         match action {
             Some(Action::Send(command)) => self.updater.send(command),
-            Some(Action::Install(path)) => self.install_update(ctx, &path),
+            Some(Action::Install(path)) => self.install_update(&path, cx),
             None => {}
         }
     }
 
     /// Stops audio, saves the settings, starts the installer and closes the window.
     /// If the installer cannot start, the app stays open and the window says why.
-    fn install_update(&mut self, ctx: &egui::Context, path: &Path) {
+    fn install_update(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.stop();
         self.write_config(self.state.to_config(&self.prefs));
         match install::spawn_installer(path, &self.dirs.logs.join("update-install.log")) {
             Ok(()) => {
                 self.updates.phase = Phase::Installing;
-                self.quit(ctx);
+                self.quit(cx);
             }
             Err(e) => {
                 tracing::warn!("cannot start the installer {}: {e}", path.display());
@@ -899,12 +1003,12 @@ impl VcApp {
     }
 
     /// Takes the update thread's messages and starts an automatic check when one is due.
-    fn poll_updates(&mut self, ctx: &egui::Context) {
+    fn poll_updates(&mut self, cx: &mut Context<Self>) {
         for msg in self.updater.poll() {
             let action = self
                 .updates
                 .apply(msg, &self.prefs.updates, Version::current());
-            self.run_update_action(ctx, action);
+            self.run_update_action(action, cx);
         }
         let prefs = &self.prefs.updates;
         if check_due(
@@ -914,19 +1018,6 @@ impl VcApp {
             self.started.elapsed(),
         ) {
             self.check_for_updates(false);
-        }
-        let prefs = &self.prefs.updates;
-        if let Some(wait) = next_check(
-            prefs.auto_check,
-            prefs.last_check,
-            unix_now(),
-            self.started.elapsed(),
-        ) {
-            self.repaint_after(ctx, wait);
-        }
-        // Keeps the progress bar and the Checking… label moving.
-        if self.updates.busy() {
-            self.repaint_after(ctx, Duration::from_millis(250));
         }
     }
 
@@ -940,32 +1031,65 @@ impl VcApp {
     }
 
     /// Brings the window back from the tray, or to the front.
-    fn show_window(&mut self, ctx: &egui::Context) {
+    fn show_window(&mut self, cx: &mut Context<Self>) {
         self.in_tray = false;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if let Some(hwnd) = self.window.hwnd() {
+            window::show(hwnd, Show::Normal);
+        }
+        cx.notify();
     }
 
     /// Hides the window; the tray icon is the way back.
-    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+    fn hide_to_tray(&mut self) {
         self.in_tray = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        // A hidden frame right after hiding puts eframe's event loop back to waiting.
-        self.window.waker().post_paint();
+        if let Some(hwnd) = self.window.hwnd() {
+            window::hide(hwnd);
+        }
     }
 
-    /// Really exits: the next close request is not turned into "hide to the tray".
-    fn quit(&mut self, ctx: &egui::Context) {
+    /// Really exits: saves, stops audio and ends the app.
+    fn quit(&mut self, cx: &mut Context<Self>) {
         self.quitting = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        // The close request is seen on the next frame; a hidden window must be woken for it.
-        self.window.waker().wake();
+        self.shutdown();
+        cx.quit();
+    }
+
+    /// Saves unsaved settings, stops audio and removes the tray icon. Runs once: Exit, the
+    /// close button without a tray, the updater and Windows ending the session all come here.
+    pub(crate) fn shutdown(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        self.shut_down = true;
+        let cfg = self.state.to_config(&self.prefs);
+        if self.save.needs_save(&cfg) {
+            self.write_config(cfg);
+        }
+        self.stop();
+        self.audio.shutdown();
+        self.tray = None;
+    }
+
+    /// The close button hides the window to the tray, or exits. `true` lets GPUI close it,
+    /// which ends the app.
+    pub(crate) fn should_close(&mut self, cx: &mut Context<Self>) -> bool {
+        match close_action(self.quitting, self.in_tray, self.tray.is_some()) {
+            CloseAction::Hide => {
+                self.hide_to_tray();
+                false
+            }
+            CloseAction::Exit => {
+                self.quitting = true;
+                self.shutdown();
+                cx.notify();
+                true
+            }
+        }
     }
 
     /// Start from the tray menu. If it is blocked or fails, the banner says why and the
     /// window opens on the Voice tab.
-    fn start_from_tray(&mut self, ctx: &egui::Context) {
+    fn start_from_tray(&mut self, cx: &mut Context<Self>) {
         if self.is_running() {
             return;
         }
@@ -975,7 +1099,7 @@ impl VcApp {
         }
         if !self.is_running() {
             self.tab = Tab::Voice;
-            self.show_window(ctx);
+            self.show_window(cx);
         }
     }
 
@@ -987,36 +1111,22 @@ impl VcApp {
     }
 
     /// Carries out the tray's commands, a second launch's "show" and Windows ending the session.
-    fn poll_tray(&mut self, ctx: &egui::Context) {
+    fn poll_tray(&mut self, cx: &mut Context<Self>) {
         let commands = self.tray.as_mut().map(Tray::poll).unwrap_or_default();
         for command in commands {
             match command {
-                TrayCommand::Open => self.show_window(ctx),
-                TrayCommand::Start => self.start_from_tray(ctx),
+                TrayCommand::Open => self.show_window(cx),
+                TrayCommand::Start => self.start_from_tray(cx),
                 TrayCommand::Stop => self.stop(),
                 TrayCommand::Bypass => self.toggle_bypass(),
-                TrayCommand::Exit => self.quit(ctx),
+                TrayCommand::Exit => self.quit(cx),
             }
         }
         if self.instance.as_ref().is_some_and(Primary::take_show) {
-            self.show_window(ctx);
+            self.show_window(cx);
         }
         if self.window.take_end_session() {
-            self.quit(ctx);
-        }
-    }
-
-    /// The close button hides the window to the tray; a real exit lets eframe close it.
-    fn handle_close(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) {
-            return;
-        }
-        match close_action(self.quitting, self.in_tray, self.tray.is_some()) {
-            CloseAction::Exit => {}
-            CloseAction::Hide => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.hide_to_tray(ctx);
-            }
+            self.quit(cx);
         }
     }
 
@@ -1039,60 +1149,48 @@ impl VcApp {
         }
     }
 
-    /// Asks for the next frame. Not in the tray: Windows never paints a hidden window, so
-    /// eframe would poll for the frame in a busy loop. The ticker runs the frames there.
-    fn repaint_after(&self, ctx: &egui::Context, delay: Duration) {
-        if !self.in_tray {
-            ctx.request_repaint_after(delay);
+    /// Background work the window shows moving: loading, importing, converting, a picker, the
+    /// updater, or settings waiting to be saved.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.model.is_loading()
+            || self.pending.is_some()
+            || self.importer.is_busy()
+            || self.import_pick_rx.is_some()
+            || self.models_ui.icon_pick.is_some()
+            || self.converter.is_busy()
+            || self.convert_ui.is_waiting()
+            || self.updates.busy()
+            || self.save.is_pending()
+    }
+
+    fn shown(&self) -> Shown {
+        Shown {
+            tab: self.tab,
+            banner: self.banner.clone(),
+            notices: self.notices.len(),
+            update_banner: self.updates.banner_text(),
+            update_open: self.updates.window_open,
+            model_label: self.model.label(),
+            pending: self.pending.is_some(),
+            help_open: self.help.open,
         }
     }
 
-    /// The tab bar, the status bar, the open tab, the update window and the Help window.
-    fn draw(&mut self, ctx: &egui::Context) {
-        if help::ui::f1_pressed(ctx, self.recording_hotkey) {
-            self.help.toggle(self.tab);
-        }
-        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
-            update::ui::banner(ui, self);
-            ui.horizontal(|ui| {
-                for t in Tab::ALL {
-                    ui.selectable_value(&mut self.tab, t, t.label());
-                }
-                help::ui::tab_bar_button(ui, &mut self.help, self.tab);
-            });
-        });
-        if let Some(snapshot) = self.status_snapshot() {
-            egui::TopBottomPanel::bottom("status").show(ctx, |ui| status_bar::show(ui, &snapshot));
-        }
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::Voice => tabs::voice::show(ui, self),
-            Tab::Models => tabs::models::show(ui, self),
-            Tab::Convert => tabs::convert::show(ui, self),
-            Tab::Settings => tabs::settings::show(ui, self),
-        });
-        update::ui::window(ctx, self);
-        help::ui::window(ctx, &mut self.help);
+    /// How long the tick task waits before the next tick.
+    fn next_tick(&self) -> Duration {
+        tick_interval(!self.in_tray, self.is_running(), self.is_busy())
     }
-}
 
-/// Banner and Start hint when the audio-control thread has died.
-pub(crate) const AUDIO_DEAD: &str = "The audio thread stopped unexpectedly. Restart VoiceChanger.";
+    /// Polls everything that changes outside the window: audio, the model loaders, the importer
+    /// and converter, the updater, the tray, the hotkey and the save timer. Redraws only while
+    /// the window is visible and something moves, changed or woke the app.
+    pub(crate) fn tick(&mut self, woken: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32().min(MAX_DT);
+        self.last_tick = now;
+        let before = self.shown();
+        let busy_before = self.is_busy();
 
-/// Banner text when a stopped session did not hand the model back.
-const MODEL_LOST: &str = "The model was unloaded; choose it again from the Model list.";
-
-impl eframe::App for VcApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.start_in_tray {
-            // eframe shows the window after its first frame, and the minimise command from
-            // `new` follows it. Hide on the next frame, so nothing appears on screen.
-            if ctx.cumulative_pass_nr() == 0 {
-                ctx.request_repaint();
-            } else {
-                self.start_in_tray = false;
-                self.hide_to_tray(ctx);
-            }
-        }
         if !self.audio_dead_shown && !self.audio.is_alive() {
             self.audio_dead_shown = true;
             self.banner = Some(AUDIO_DEAD.to_string());
@@ -1100,11 +1198,13 @@ impl eframe::App for VcApp {
         self.poll_status();
         self.poll_model();
         self.poll_switch();
-        self.handle_drops(ctx);
         self.poll_import();
         self.poll_convert();
-        self.poll_updates(ctx);
-        self.poll_tray(ctx);
+        self.poll_updates(cx);
+        self.poll_tray(cx);
+        if self.shut_down {
+            return;
+        }
         self.shared
             .set_monitor_gain(db_to_gain(self.state.monitor_db));
         if self.hotkeys.take_pressed() {
@@ -1112,28 +1212,22 @@ impl eframe::App for VcApp {
         }
         self.push_voice();
         if self.is_running() {
-            let dt = ctx.input(|i| i.stable_dt);
             self.input_meter
                 .update(self.shared.input_meter.load().peak, dt);
             self.output_meter
                 .update(self.shared.output_meter.load().peak, dt);
         }
 
-        // A volume change is not a selection change, so it doesn't restart the session.
-        let before = self.state.selection.clone();
-        let provider_before = self.state.perf.provider();
-        // Nothing is drawn in the tray, so no widget asks for a repaint there.
-        if !self.in_tray {
-            self.draw(ctx);
-        }
         // Bypass only exists for a chosen model (it may just have been deleted).
         if !self.model_chosen() {
             self.bypass = false;
         }
         // A switch of the source (the model became ready, Bypass, Original voice), or a
-        // device, block, context or crossfade change, restarts the stream. The model is kept.
+        // device, block, context or crossfade change since the last tick, restarts the
+        // stream. The model is kept. A volume change is not a selection change, so it doesn't
+        // restart the session.
         if let Some(running) = self.session_source {
-            let forced = self.state.selection != before || self.restart_requested;
+            let forced = self.state.selection != self.seen_selection || self.restart_requested;
             if let Some(source) =
                 restart_source(running, self.wanted(), self.model.is_ready(), forced)
             {
@@ -1142,52 +1236,133 @@ impl eframe::App for VcApp {
             }
         }
         self.restart_requested = false;
+        self.seen_selection = self.state.selection.clone();
         // A new provider or GPU needs a fresh session. The slot is always emptied, so a pipeline on
         // the old provider is never reused; it is reloaded only for a chosen model.
-        if self.state.perf.provider() != provider_before && !self.is_running() {
+        let provider = self.state.perf.provider();
+        if provider != self.seen_provider && !self.is_running() {
             self.pending = None;
             self.model = ModelSlot::Empty;
             if let Some(id) = self.chosen_model().map(|entry| entry.id.clone()) {
                 self.select_model(&id);
             }
         }
-        self.handle_close(ctx);
-
-        if self.is_running() {
-            self.repaint_after(ctx, Duration::from_millis(33));
-        } else if self.model.is_loading()
-            || self.pending.is_some()
-            || self.importer.is_busy()
-            || self.import_pick_rx.is_some()
-            || self.models_ui.icon_pick.is_some()
-            || self.converter.is_busy()
-            || self.convert_ui.is_waiting()
-        {
-            self.repaint_after(ctx, Duration::from_millis(100));
-        }
+        self.seen_provider = provider;
 
         let cfg = self.state.to_config(&self.prefs);
         if self.save.poll(&cfg, Instant::now()) {
             self.write_config(cfg);
         }
-        if self.save.is_pending() {
-            self.repaint_after(ctx, Duration::from_millis(250));
-        }
         self.sync_tray();
+
+        let changed = self.shown() != before;
+        let busy = busy_before || self.is_busy();
+        if needs_render(!self.in_tray, self.is_running(), busy, woken, changed) {
+            cx.notify();
+        }
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let cfg = self.state.to_config(&self.prefs);
-        if self.save.needs_save(&cfg) {
-            self.write_config(cfg);
-        }
-        self.stop();
-        self.audio.shutdown();
-        // eframe ends the process without dropping the app, so the icon is removed here.
-        self.tray = None;
-        self.window.stop();
+    /// The tab bar: one button per tab, and "? Help" at the right.
+    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = Tab::ALL.map(|t| {
+            Button::new(format!("tab-{}", t.slug()))
+                .label(t.label())
+                .ghost()
+                .selected(self.tab == t)
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.tab = t;
+                    cx.notify();
+                }))
+        });
+        h_flex()
+            .id("tab-bar")
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(tabs)
+            .child(div().flex_1())
+            .child(
+                Button::new("help-button")
+                    .label("? Help")
+                    .ghost()
+                    .selected(self.help.open)
+                    .tooltip("Open the guide (F1)")
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.help.toggle(app.tab);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// The open tab's body: for now its title; the tab views are drawn again from step 9.
+    fn tab_body(&self) -> impl IntoElement {
+        div()
+            .id(format!("{}-body", self.tab.slug()))
+            .p_3()
+            .child(self.tab.label())
+            .test_support()
     }
 }
+
+/// Runs `tick` on a timer, and at once when a [`Waker`] fires, until the app is gone.
+fn spawn_ticker(mut wake_rx: WakeRx, cx: &mut Context<VcApp>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            let Ok(wait) = this.update(cx, |app, _| app.next_tick()) else {
+                break;
+            };
+            let timer = cx.background_executor().timer(wait);
+            let woken = match select(pin!(timer), pin!(wake_rx.next())).await {
+                Either::Left(_) => false,
+                Either::Right((true, _)) => true,
+                Either::Right((false, _)) => break,
+            };
+            wake_rx.drain();
+            if this.update(cx, |app, cx| app.tick(woken, cx)).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+impl Render for VcApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.drawn {
+            self.drawn = true;
+            tracing::info!("window shown in {} ms", self.launched.elapsed().as_millis());
+        }
+        let status = self.status_snapshot().map(|s| status_bar::render(&s, cx));
+        v_flex()
+            .id("app")
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .font_family(theme::SANS)
+            .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
+                app.handle_drops(paths.paths().to_vec());
+                cx.notify();
+            }))
+            .children(update::ui::banner(self, cx))
+            .child(self.tab_bar(cx))
+            .child(
+                div()
+                    .id("tab-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.tab_body()),
+            )
+            .children(status)
+    }
+}
+
+/// Banner and Start hint when the audio-control thread has died.
+pub(crate) const AUDIO_DEAD: &str = "The audio thread stopped unexpectedly. Restart VoiceChanger.";
+
+/// Banner text when a stopped session did not hand the model back.
+const MODEL_LOST: &str = "The model was unloaded; choose it again from the Model list.";
 
 #[cfg(test)]
 mod tests {
@@ -1493,5 +1668,145 @@ mod tests {
         assert_eq!(short_reason(Some(&long)), format!("{}…", "é".repeat(120)));
         let exact = "a".repeat(120);
         assert_eq!(short_reason(Some(&exact)), exact);
+    }
+
+    #[test]
+    fn tick_interval_rates() {
+        let ms = |visible, running, busy| tick_interval(visible, running, busy).as_millis();
+        // (visible, running, busy)
+        assert_eq!(ms(true, true, true), 33);
+        assert_eq!(ms(true, true, false), 33);
+        assert_eq!(ms(true, false, true), 100);
+        assert_eq!(ms(true, false, false), 500);
+        // Hidden in the tray: the slow rate, also while running or busy.
+        assert_eq!(ms(false, true, true), 500);
+        assert_eq!(ms(false, true, false), 500);
+        assert_eq!(ms(false, false, true), 500);
+        assert_eq!(ms(false, false, false), 500);
+    }
+
+    #[test]
+    fn needs_render_cases() {
+        // (visible, running, busy, woken, changed)
+        assert!(
+            !needs_render(true, false, false, false, false),
+            "nothing moved"
+        );
+        assert!(needs_render(true, true, false, false, false));
+        assert!(needs_render(true, false, true, false, false));
+        assert!(needs_render(true, false, false, true, false));
+        assert!(needs_render(true, false, false, false, true));
+        for (running, busy, woken, changed) in [
+            (true, true, true, true),
+            (true, false, false, false),
+            (false, false, true, false),
+            (false, false, false, true),
+        ] {
+            assert!(
+                !needs_render(false, running, busy, woken, changed),
+                "hidden: {running} {busy} {woken} {changed}"
+            );
+        }
+    }
+
+    mod window {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use gpui_kit::{Entity, TestAppContext};
+
+        use super::super::*;
+        use crate::testutil::{click, shown, test_app};
+
+        #[gpui_kit::test]
+        fn drops_route_like_before(cx: &mut TestAppContext) {
+            let (_tmp, _w, app) = test_app(cx);
+            app.update(cx, |app, _| {
+                app.tab = Tab::Convert;
+                app.handle_drops(vec![PathBuf::from(r"C:\x\Ana.pth")]);
+                assert_eq!(app.convert_file, Some(PathBuf::from(r"C:\x\Ana.pth")));
+                assert_eq!(app.tab, Tab::Convert, "a PyTorch file stays on Convert");
+
+                app.tab = Tab::Voice;
+                assert!(!app.importer.is_busy());
+                app.handle_drops(vec![PathBuf::from(r"C:\x\Bo.onnx")]);
+                assert_eq!(app.tab, Tab::Models);
+                assert!(app.importer.is_busy(), "the model is queued for import");
+            });
+        }
+
+        #[gpui_kit::test]
+        fn tab_bar_switches_tabs(cx: &mut TestAppContext) {
+            let (_tmp, w, app) = test_app(cx);
+            assert!(shown(cx, w, "voice-body"));
+            assert!(!shown(cx, w, "models-body"));
+            click(cx, w, "tab-models");
+            assert!(shown(cx, w, "models-body"));
+            assert!(!shown(cx, w, "voice-body"));
+            assert_eq!(app.read_with(cx, |app, _| app.tab), Tab::Models);
+            for t in Tab::ALL {
+                click(cx, w, &format!("tab-{}", t.slug()));
+                assert!(shown(cx, w, &format!("{}-body", t.slug())), "{t:?}");
+            }
+        }
+
+        #[gpui_kit::test]
+        fn help_button_toggles(cx: &mut TestAppContext) {
+            let (_tmp, w, app) = test_app(cx);
+            let open = |cx: &mut TestAppContext| app.read_with(cx, |app, _| app.help.open);
+            assert!(!open(cx), "not a first run");
+            click(cx, w, "help-button");
+            assert!(open(cx));
+            click(cx, w, "help-button");
+            assert!(!open(cx));
+        }
+
+        /// Counts the app's notifies, which are its redraws.
+        fn count_renders(
+            cx: &mut TestAppContext,
+            app: &Entity<VcApp>,
+        ) -> (Rc<Cell<u32>>, Subscription) {
+            let count = Rc::new(Cell::new(0));
+            let seen = Rc::clone(&count);
+            let sub = cx.update(|cx| cx.observe(app, move |_, _| seen.set(seen.get() + 1)));
+            (count, sub)
+        }
+
+        #[gpui_kit::test]
+        fn hidden_tick_does_not_render(cx: &mut TestAppContext) {
+            let (_tmp, _w, app) = test_app(cx);
+            cx.run_until_parked();
+            let (renders, _sub) = count_renders(cx, &app);
+            app.update(cx, |app, cx| {
+                app.in_tray = true;
+                // Something shown changes too: hidden, it is still not drawn.
+                app.tab = Tab::Settings;
+                app.tick(true, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(renders.get(), 0);
+        }
+
+        #[gpui_kit::test]
+        fn visible_woken_tick_renders(cx: &mut TestAppContext) {
+            let (_tmp, _w, app) = test_app(cx);
+            cx.run_until_parked();
+            let (renders, _sub) = count_renders(cx, &app);
+            app.update(cx, |app, cx| app.tick(true, cx));
+            cx.run_until_parked();
+            assert!(renders.get() > 0, "a wake redraws a visible window");
+        }
+
+        #[gpui_kit::test]
+        fn close_without_tray_exits(cx: &mut TestAppContext) {
+            let (_tmp, _w, app) = test_app(cx);
+            app.update(cx, |app, cx| {
+                assert!(app.tray.is_none(), "headless windows have no tray icon");
+                assert!(app.should_close(cx), "the window closes");
+                assert!(app.quitting && app.shut_down, "the app shut down");
+                assert!(!app.in_tray);
+                app.shutdown();
+            });
+        }
     }
 }

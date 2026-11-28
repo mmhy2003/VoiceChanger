@@ -9,7 +9,6 @@ use gpui_kit::{App, BoxShadow, Hsla, SharedString, Window, WindowAppearance, poi
 
 /// One mode's colours as `0xrrggbb`. The `*_text` inks are for text and filled buttons and meet
 /// WCAG AA on `bg`, `surface` and `surface_2`; `accent` is for borders, the focus ring and glows.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub struct Palette {
     pub bg: u32,
     pub surface: u32,
@@ -22,7 +21,7 @@ pub struct Palette {
     pub success_text: u32,
     pub warning_text: u32,
     pub danger_text: u32,
-    #[cfg_attr(test, expect(dead_code, reason = "drawn by the tab views from step 9"))]
+    #[expect(dead_code, reason = "drawn by the tab views from step 9")]
     pub violet: u32,
     pub on_accent: u32,
     pub glow: bool,
@@ -30,7 +29,6 @@ pub struct Palette {
 }
 
 /// Graphite surfaces, neon inks, glows and no shadows.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub const DARK: Palette = Palette {
     bg: 0x17191f,
     surface: 0x1e2129,
@@ -50,7 +48,6 @@ pub const DARK: Palette = Palette {
 };
 
 /// Soft lavender surfaces, dark inks, soft shadows and no glows.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub const LIGHT: Palette = Palette {
     bg: 0xf5f3fb,
     surface: 0xffffff,
@@ -70,7 +67,6 @@ pub const LIGHT: Palette = Palette {
 };
 
 /// Geist Regular, SemiBold and Bold, then Geist Mono Regular and SemiBold.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub const FONTS: [&[u8]; 5] = [
     include_bytes!("../../../assets/fonts/Geist-Regular.ttf"),
     include_bytes!("../../../assets/fonts/Geist-SemiBold.ttf"),
@@ -78,12 +74,9 @@ pub const FONTS: [&[u8]; 5] = [
     include_bytes!("../../../assets/fonts/GeistMono-Regular.ttf"),
     include_bytes!("../../../assets/fonts/GeistMono-SemiBold.ttf"),
 ];
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub const SANS: &str = "Geist";
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub const MONO: &str = "Geist Mono";
 
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub fn palette(mode: ThemeMode) -> &'static Palette {
     match mode {
         ThemeMode::Dark => &DARK,
@@ -112,14 +105,12 @@ fn luminance(c: u32) -> f32 {
 }
 
 /// Adds the embedded Geist fonts to GPUI's text system.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub fn register_fonts(cx: &mut App) -> Result<(), String> {
     let fonts = FONTS.iter().map(|f| Cow::Borrowed(*f)).collect();
     cx.text_system().add_fonts(fonts).map_err(|e| e.to_string())
 }
 
 /// Switches GPUI Kit to `mode` with this theme's palette and fonts.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub fn apply(mode: ThemeMode, cx: &mut App) {
     let config = Rc::new(config(mode));
     Theme::change(mode, None, cx);
@@ -128,7 +119,6 @@ pub fn apply(mode: ThemeMode, cx: &mut App) {
 
 /// The GPUI Kit theme for `mode`. Hover, active and button colours not set here are derived by
 /// GPUI Kit from these.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 fn config(mode: ThemeMode) -> ThemeConfig {
     let p = palette(mode);
     let hex = |c: u32| Some(SharedString::from(format!("#{c:06x}")));
@@ -161,7 +151,6 @@ fn config(mode: ThemeMode) -> ThemeConfig {
     config
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "wired up in step 5"))]
 pub fn mode_for(appearance: WindowAppearance) -> ThemeMode {
     match appearance {
         WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
@@ -170,7 +159,6 @@ pub fn mode_for(appearance: WindowAppearance) -> ThemeMode {
 }
 
 /// Applies the theme that matches `window`'s light/dark appearance.
-#[expect(dead_code, reason = "wired up in step 5")]
 pub fn follow_system(window: &mut Window, cx: &mut App) {
     apply(mode_for(window.appearance()), cx);
 }

@@ -1,6 +1,5 @@
 //! Reusable widgets: level meters and symbol icons.
 
-use eframe::egui;
 use gpui_kit::component::IconName;
 use vc_audio::gain_to_db;
 
@@ -31,12 +30,14 @@ pub fn split_symbol(text: &str) -> (Option<IconName>, &str) {
 }
 
 /// Lowest level shown on a meter, in dBFS.
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 6"))]
 const FLOOR_DB: f32 = -60.0;
 
 /// Release time constant of a meter, in seconds.
 const RELEASE_S: f32 = 0.3;
 
 /// Maps a linear peak to 0..=1 over -60..0 dBFS.
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 6"))]
 pub fn level_to_fraction(peak: f32) -> f32 {
     ((gain_to_db(peak) - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
 }
@@ -59,22 +60,6 @@ impl MeterState {
     pub fn reset(&mut self) {
         self.shown = 0.0;
     }
-}
-
-/// Draws `label` and a bar for the linear peak `shown`, with its level in dB, and returns the
-/// row's response.
-pub fn meter(ui: &mut egui::Ui, label: &str, shown: f32) -> egui::Response {
-    let db = gain_to_db(shown);
-    let text = if db < FLOOR_DB {
-        "-∞ dB".to_string()
-    } else {
-        format!("{db:.1} dB")
-    };
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.add(egui::ProgressBar::new(level_to_fraction(shown)).text(text));
-    })
-    .response
 }
 
 #[cfg(test)]

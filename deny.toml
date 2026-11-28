@@ -5,7 +5,7 @@ targets = ["x86_64-pc-windows-msvc"]
 version = 2
 yanked = "deny"
 ignore = [
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; transitive via eframe, no fixed release" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; transitive via fontdb (usvg, resvg) in gpui-pre and gpui-component, no fixed release" },
     # GPUI tree (gpui-kit 0.11 -> gpui-pre 0.3.14). Unmaintained only, no vulnerability, no fixed release.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; transitive via gpui-pre, no safe upgrade" },
     { id = "RUSTSEC-2024-0384", reason = "instant unmaintained; transitive via gpui-base, no safe upgrade" },
@@ -25,9 +25,6 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
-    "BSL-1.0", # clipboard-win, error-code (eframe clipboard via arboard)
-    "OFL-1.1", # epaint_default_fonts (egui bundled fonts)
-    "Ubuntu-font-1.0", # epaint_default_fonts (egui bundled fonts)
 ]
 confidence-threshold = 0.8
 unused-allowed-license = "allow"

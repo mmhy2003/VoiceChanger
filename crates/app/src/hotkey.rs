@@ -31,9 +31,8 @@ pub enum ComboError {
     #[error("Unknown key \"{0}\".")]
     UnknownKey(String),
 }
-
-/// The keys a hotkey can use, with their key code and display name. The names match egui's
-/// `Key::name()` and GPUI's `Keystroke::key` case-insensitively.
+/// The keys a hotkey can use, with their key code and display name. The names match GPUI's
+/// `Keystroke::key` case-insensitively; they are the names settings.toml has always saved.
 /// Escape is not in the list: it cancels recording.
 const KEYS: &[(Code, &str)] = &[
     (Code::KeyA, "A"),
@@ -98,6 +97,7 @@ const KEYS: &[(Code, &str)] = &[
 ];
 
 /// Ctrl, Alt and Shift as hotkey modifiers.
+#[expect(dead_code, reason = "drawn again in step 12")]
 pub fn modifiers(ctrl: bool, alt: bool, shift: bool) -> Modifiers {
     let mut mods = Modifiers::empty();
     mods.set(Modifiers::CONTROL, ctrl);

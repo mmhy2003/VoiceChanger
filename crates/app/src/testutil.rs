@@ -1,13 +1,19 @@
-//! Test helpers: a temporary folder removed on drop, and GPUI headless-window helpers.
+//! Test helpers: a temporary folder removed on drop, GPUI headless-window helpers and the
+//! whole app in a headless window.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Point, Render, TestAppContext,
     Window, WindowBounds, WindowOptions, px, size,
 };
+
+use crate::app::{Startup, VcApp};
+use crate::config::Config;
+use crate::paths::AppDirs;
 
 /// `temp_dir()/vc-app-test-{pid}-{name}`, created empty and removed on drop.
 pub struct TempDir(PathBuf);
@@ -50,6 +56,27 @@ pub fn open<V: Render + 'static>(
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| build(window, cx)))
             .expect("open a test window")
     })
+}
+
+/// The whole app in a headless window: settings, models and logs under a new temporary
+/// folder, no automatic update check, no single-instance guard and not a first run. Headless
+/// windows have no Win32 handle, so there is no tray icon and nothing is shown or hidden.
+pub fn test_app(cx: &mut TestAppContext) -> (TempDir, AnyWindowHandle, Entity<VcApp>) {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    cx.update(gpui_kit::init);
+    let tmp = TempDir::new(&format!("app-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut config = Config::default();
+    config.updates.auto_check = false;
+    let startup = Startup {
+        dirs: AppDirs::under(tmp.path(), tmp.path()),
+        config,
+        notes: Vec::new(),
+        instance: None,
+        first_run: false,
+        launched: Instant::now(),
+    };
+    let (w, app) = open(cx, move |window, cx| VcApp::new(startup, window, cx));
+    (tmp, w, app)
 }
 
 /// Clicks the centre of the element with `id`.

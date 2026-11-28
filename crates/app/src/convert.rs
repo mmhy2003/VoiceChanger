@@ -53,6 +53,7 @@ pub enum State {
         note: Option<String>,
         export_rx: Option<Receiver<String>>,
     },
+    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 11"))]
     Problem {
         file: String,
         message: String,
@@ -347,10 +348,12 @@ pub fn default_name(source: &Path) -> String {
 }
 
 /// How far the whole conversion is, from 0 to 1; each stage is a quarter.
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 11"))]
 pub fn overall(p: Progress) -> f32 {
     (p.stage.index() as f32 + p.fraction.clamp(0.0, 1.0)) / Stage::ALL.len() as f32
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 11"))]
 pub fn stage_label(s: Stage) -> &'static str {
     match s {
         Stage::Read => "Reading file…",

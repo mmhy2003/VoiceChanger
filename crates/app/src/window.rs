@@ -1,25 +1,26 @@
-//! Win32 glue for the main window: waking it while it is hidden, a ticker that keeps the app
-//! polling in the tray, and noticing that Windows is ending the session.
+//! Win32 glue for the main window: waking the app's tick task from other threads, hiding and
+//! showing the window for the tray, its icon, and noticing that Windows is ending the session.
 
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
-use eframe::egui;
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ENDSESSION_CLOSEAPP, IsWindowVisible, PostMessageW, WM_ENDSESSION, WM_NCDESTROY, WM_PAINT,
-    WM_QUERYENDSESSION,
+    ENDSESSION_CLOSEAPP, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic,
+    LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SW_SHOWMINIMIZED, SendMessageW, SetForegroundWindow, ShowWindow,
+    WM_ENDSESSION, WM_NCDESTROY, WM_QUERYENDSESSION, WM_SETICON,
 };
 
-/// How often the hidden window is woken.
-const TICK: Duration = Duration::from_millis(500);
 /// Identifies the end-session subclass on the window ("VC").
 const SUBCLASS_ID: usize = 0x5643;
+/// The icon resource `build.rs` embeds.
+const ICON_RESOURCE: usize = 1;
 
 /// The Win32 handle of `window`, as an integer so it can cross threads.
 pub fn hwnd_of(window: &impl HasWindowHandle) -> Option<isize> {
@@ -29,44 +30,103 @@ pub fn hwnd_of(window: &impl HasWindowHandle) -> Option<isize> {
     }
 }
 
-/// Makes eframe run a frame, also while the window is hidden.
+/// Wakes the app's tick task, from any thread, also while the window is hidden.
 #[derive(Clone)]
-pub struct Waker {
-    ctx: egui::Context,
-    hwnd: Option<isize>,
+pub struct Waker(UnboundedSender<()>);
+
+/// The tick task's end of the [`Waker`]s.
+pub struct WakeRx(UnboundedReceiver<()>);
+
+/// A new channel: wakers for the tray, hotkey, second launch and updater, and the receiver the
+/// tick task awaits.
+pub fn waker() -> (Waker, WakeRx) {
+    let (tx, rx) = unbounded();
+    (Waker(tx), WakeRx(rx))
 }
 
 impl Waker {
-    pub fn new(ctx: &egui::Context, hwnd: Option<isize>) -> Self {
-        Self {
-            ctx: ctx.clone(),
-            hwnd,
-        }
-    }
-
-    /// Repaints. Windows sends a hidden window no paint message, so one is posted: winit turns
-    /// it into `RedrawRequested` and eframe runs a normal frame.
+    /// Runs a tick soon. Does nothing once the tick task has ended.
     pub fn wake(&self) {
-        self.ctx.request_repaint();
-        self.wake_if_hidden();
+        let _ = self.0.unbounded_send(());
+    }
+}
+
+impl WakeRx {
+    /// Waits for a wake; `false` once every [`Waker`] is dropped.
+    pub async fn next(&mut self) -> bool {
+        self.0.next().await.is_some()
     }
 
-    /// Posts the paint message only while the window is hidden.
-    pub fn wake_if_hidden(&self) {
-        let Some(hwnd) = self.hwnd else {
-            return;
-        };
-        // SAFETY: takes any handle value, also one whose window is gone.
-        if unsafe { IsWindowVisible(hwnd as HWND) } == 0 {
-            self.post_paint();
+    /// Takes the wakes already sent, so a burst runs one tick.
+    pub fn drain(&mut self) {
+        while self.0.try_recv().is_ok() {}
+    }
+}
+
+/// How the window is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// Restored if minimised, and brought to the front.
+    Normal,
+    /// On the taskbar only.
+    Minimised,
+}
+
+/// Shows the window.
+pub fn show(hwnd: isize, how: Show) {
+    let hwnd = hwnd as HWND;
+    // SAFETY: these take any handle value, also one whose window is gone.
+    unsafe {
+        match how {
+            Show::Normal => {
+                ShowWindow(hwnd, SW_SHOW);
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+            Show::Minimised => {
+                ShowWindow(hwnd, SW_SHOWMINIMIZED);
+            }
         }
     }
+}
 
-    /// Posts the paint message whatever the window's state.
-    pub fn post_paint(&self) {
-        if let Some(hwnd) = self.hwnd {
-            // SAFETY: takes any handle value, also one whose window is gone.
-            unsafe { PostMessageW(hwnd as HWND, WM_PAINT, 0, 0) };
+/// Hides the window; only the tray icon brings it back.
+pub fn hide(hwnd: isize) {
+    // SAFETY: takes any handle value, also one whose window is gone.
+    unsafe { ShowWindow(hwnd as HWND, SW_HIDE) };
+}
+
+/// Whether the window is shown (also when minimised).
+#[cfg(test)]
+pub fn is_visible(hwnd: isize) -> bool {
+    // SAFETY: takes any handle value, also one whose window is gone.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd as HWND) != 0 }
+}
+
+/// Gives the window the app icon from the exe's resources, in the title bar and on the taskbar.
+pub fn set_icon(hwnd: isize) {
+    for (which, w, h) in [
+        (ICON_BIG, SM_CXICON, SM_CYICON),
+        (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+    ] {
+        // SAFETY: a null module name is this exe; the resource id is a MAKEINTRESOURCE value.
+        // A missing icon gives a null handle, which is not sent.
+        unsafe {
+            let icon = LoadImageW(
+                GetModuleHandleW(std::ptr::null()),
+                ICON_RESOURCE as *const u16,
+                IMAGE_ICON,
+                GetSystemMetrics(w),
+                GetSystemMetrics(h),
+                LR_DEFAULTCOLOR,
+            );
+            if icon.is_null() {
+                tracing::warn!("the window icon is missing from the exe");
+                return;
+            }
+            SendMessageW(hwnd as HWND, WM_SETICON, which as WPARAM, icon as LPARAM);
         }
     }
 }
@@ -139,64 +199,21 @@ fn watch_end_session(hwnd: isize, waker: Waker) -> Option<Arc<EndSession>> {
     Some(watch)
 }
 
-/// The "vc-wake" thread: wakes the hidden window every `period`.
-struct Ticker {
-    stop: Arc<AtomicBool>,
-    thread: JoinHandle<()>,
-}
-
-impl Ticker {
-    fn spawn(waker: Waker, period: Duration) -> io::Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
-        let thread = thread::Builder::new()
-            .name("vc-wake".into())
-            .spawn(move || {
-                loop {
-                    thread::park_timeout(period);
-                    if flag.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    waker.wake_if_hidden();
-                }
-            })?;
-        Ok(Self { stop, thread })
-    }
-
-    fn stop(self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.thread.thread().unpark();
-        let _ = self.thread.join();
-    }
-}
-
-/// The main window's helper: the waker, the ticker and the end-session watch.
+/// The main window's handle and its end-session watch.
 pub struct MainWindow {
-    waker: Waker,
+    hwnd: Option<isize>,
     end_session: Option<Arc<EndSession>>,
-    ticker: Option<Ticker>,
 }
 
 impl MainWindow {
-    /// Call on the UI thread, which owns the window. Without a handle nothing is posted or
-    /// watched.
-    pub fn new(ctx: &egui::Context, hwnd: Option<isize>) -> Self {
-        let waker = Waker::new(ctx, hwnd);
-        let end_session = hwnd.and_then(|hwnd| watch_end_session(hwnd, waker.clone()));
-        let ticker = hwnd.and_then(|_| {
-            Ticker::spawn(waker.clone(), TICK)
-                .inspect_err(|e| tracing::error!("cannot start the wake-up thread: {e}"))
-                .ok()
-        });
-        Self {
-            waker,
-            end_session,
-            ticker,
-        }
+    /// Call on the UI thread, which owns the window. Without a handle nothing is watched.
+    pub fn new(hwnd: Option<isize>, waker: Waker) -> Self {
+        let end_session = hwnd.and_then(|hwnd| watch_end_session(hwnd, waker));
+        Self { hwnd, end_session }
     }
 
-    pub fn waker(&self) -> Waker {
-        self.waker.clone()
+    pub fn hwnd(&self) -> Option<isize> {
+        self.hwnd
     }
 
     /// Whether Windows asked the app to end since the last call.
@@ -206,16 +223,9 @@ impl MainWindow {
             .is_some_and(|watch| watch.requested.swap(false, Ordering::Relaxed))
     }
 
-    /// Whether the window may be hidden: only when the ticker can keep the app running.
+    /// Whether the window may be hidden: only with a handle to show it again.
     pub fn can_hide(&self) -> bool {
-        self.ticker.is_some()
-    }
-
-    /// Stops the ticker.
-    pub fn stop(&mut self) {
-        if let Some(ticker) = self.ticker.take() {
-            ticker.stop();
-        }
+        self.hwnd.is_some()
     }
 }
 
@@ -223,11 +233,11 @@ impl MainWindow {
 mod tests {
     use std::io;
     use std::ptr::{null, null_mut};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, MSG, PM_QS_POSTMESSAGE, PM_REMOVE, PeekMessageW,
-        SendMessageW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, WM_PAINT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        WS_VISIBLE,
     };
 
     use super::*;
@@ -272,22 +282,6 @@ mod tests {
         fn id(&self) -> Option<isize> {
             Some(self.0 as isize)
         }
-
-        /// Removes one posted paint message; `false` when there is none. Posted messages only,
-        /// so the paint Windows owes a visible window does not count.
-        fn take_posted_paint(&self) -> bool {
-            // SAFETY: MSG is a plain C struct and outlives the call.
-            unsafe {
-                let mut msg: MSG = std::mem::zeroed();
-                PeekMessageW(
-                    &mut msg,
-                    self.0,
-                    WM_PAINT,
-                    WM_PAINT,
-                    PM_REMOVE | PM_QS_POSTMESSAGE,
-                ) != 0
-            }
-        }
     }
 
     impl Drop for TestWindow {
@@ -297,28 +291,57 @@ mod tests {
         }
     }
 
-    fn waker(window: &TestWindow) -> Waker {
-        Waker::new(&egui::Context::default(), window.id())
+    #[test]
+    fn waker_wakes_a_waiting_task_from_another_thread() {
+        let (waker, mut rx) = waker();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            waker.wake();
+            waker
+        });
+        assert!(futures::executor::block_on(rx.next()), "the wake arrived");
+        let waker = sender.join().expect("the sender thread");
+        waker.wake();
+        waker.wake();
+        rx.drain();
+        drop(waker);
+        assert!(
+            !futures::executor::block_on(rx.next()),
+            "drain took both wakes"
+        );
     }
 
     #[test]
-    fn wake_posts_paint_to_a_hidden_window() {
+    fn wake_rx_ends_when_wakers_drop() {
+        let (waker, mut rx) = waker();
+        let other = waker.clone();
+        drop(waker);
+        other.wake();
+        assert!(futures::executor::block_on(rx.next()));
+        drop(other);
+        assert!(!futures::executor::block_on(rx.next()));
+        // A wake after the task ended is ignored.
+        let (waker, rx) = super::waker();
+        drop(rx);
+        waker.wake();
+    }
+
+    #[test]
+    fn hide_and_show_toggle_visibility() {
         let window = TestWindow::new(false);
-        waker(&window).wake();
-        assert!(window.take_posted_paint());
-        assert!(!window.take_posted_paint(), "one wake posts one message");
-    }
-
-    #[test]
-    fn wake_does_not_post_to_a_visible_window() {
-        let window = TestWindow::new(true);
-        waker(&window).wake();
-        assert!(!window.take_posted_paint());
-    }
-
-    #[test]
-    fn wake_without_a_window_does_nothing() {
-        Waker::new(&egui::Context::default(), None).wake();
+        let hwnd = window.id().expect("a handle");
+        assert!(!is_visible(hwnd));
+        show(hwnd, Show::Normal);
+        assert!(is_visible(hwnd));
+        hide(hwnd);
+        assert!(!is_visible(hwnd));
+        show(hwnd, Show::Minimised);
+        assert!(is_visible(hwnd), "a minimised window is on the taskbar");
+        show(hwnd, Show::Normal);
+        // SAFETY: takes any handle value.
+        assert_eq!(unsafe { IsIconic(hwnd as HWND) }, 0, "Normal restores it");
+        hide(hwnd);
+        assert!(!is_visible(hwnd));
     }
 
     #[test]
@@ -343,7 +366,8 @@ mod tests {
     #[test]
     fn end_session_watch_sets_its_flag() {
         let window = TestWindow::new(false);
-        let main = MainWindow::new(&egui::Context::default(), window.id());
+        let (waker, mut rx) = waker();
+        let main = MainWindow::new(window.id(), waker);
         let send = |msg: u32, wparam: WPARAM, lparam: LPARAM| {
             // SAFETY: the window belongs to this thread.
             unsafe { SendMessageW(window.0, msg, wparam, lparam) };
@@ -354,101 +378,23 @@ mod tests {
         send(WM_QUERYENDSESSION, 0, ENDSESSION_CLOSEAPP as LPARAM);
         assert!(main.take_end_session());
         assert!(!main.take_end_session(), "the flag is taken once");
+        assert!(futures::executor::block_on(rx.next()), "the app was woken");
         send(WM_ENDSESSION, 1, 0);
         assert!(main.take_end_session());
     }
 
     #[test]
-    fn can_hide_only_with_a_ticker() {
-        let without = MainWindow::new(&egui::Context::default(), None);
+    fn can_hide_only_with_a_handle() {
+        let without = MainWindow::new(None, waker().0);
         assert!(
             !without.can_hide(),
             "no handle, so nothing could bring it back"
         );
+        assert_eq!(without.hwnd(), None);
         let window = TestWindow::new(false);
-        let mut main = MainWindow::new(&egui::Context::default(), window.id());
+        let main = MainWindow::new(window.id(), waker().0);
         assert!(main.can_hide());
-        main.stop();
-        assert!(!main.can_hide(), "the ticker is stopped");
-    }
-
-    #[test]
-    fn ticker_wakes_a_hidden_window_until_stopped() {
-        let window = TestWindow::new(false);
-        let ticker = Ticker::spawn(waker(&window), Duration::from_millis(10)).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !window.take_posted_paint() {
-            assert!(Instant::now() < deadline, "the ticker posted nothing");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        ticker.stop();
-        while window.take_posted_paint() {}
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!window.take_posted_paint(), "the ticker went on after stop");
-    }
-
-    /// Fails if a winit or eframe upgrade stops turning the posted paint message into
-    /// `RedrawRequested`, which is what runs `VcApp::update` in the tray.
-    /// winit allows one event loop per process: keep this the only test that makes one.
-    #[test]
-    fn hidden_winit_window_redraws_on_wake() {
-        use winit::application::ApplicationHandler;
-        use winit::event::WindowEvent;
-        use winit::event_loop::{ActiveEventLoop, EventLoop};
-        use winit::platform::pump_events::EventLoopExtPumpEvents;
-        use winit::platform::windows::EventLoopBuilderExtWindows;
-        use winit::window::{Window, WindowId};
-
-        #[derive(Default)]
-        struct Probe {
-            window: Option<Window>,
-            redraws: u32,
-        }
-
-        impl ApplicationHandler for Probe {
-            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-                if self.window.is_none() {
-                    let hidden = Window::default_attributes().with_visible(false);
-                    self.window = Some(event_loop.create_window(hidden).expect("a hidden window"));
-                }
-            }
-
-            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-                if matches!(event, WindowEvent::RedrawRequested) {
-                    self.redraws += 1;
-                }
-            }
-        }
-
-        let mut event_loop = EventLoop::builder()
-            .with_any_thread(true)
-            .build()
-            .expect("an event loop");
-        let mut probe = Probe::default();
-        let mut pump = |probe: &mut Probe| {
-            let _ = event_loop.pump_app_events(Some(Duration::from_millis(20)), probe);
-        };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while probe.window.is_none() {
-            assert!(Instant::now() < deadline, "the window was not created");
-            pump(&mut probe);
-        }
-        // Let the start-up events pass.
-        for _ in 0..10 {
-            pump(&mut probe);
-        }
-        let before = probe.redraws;
-        let hwnd = hwnd_of(probe.window.as_ref().expect("the window"));
-        assert!(hwnd.is_some(), "winit gave no Win32 handle");
-        Waker::new(&egui::Context::default(), hwnd).wake();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while probe.redraws == before {
-            assert!(
-                Instant::now() < deadline,
-                "wake() did not reach the hidden window as RedrawRequested"
-            );
-            pump(&mut probe);
-        }
+        assert_eq!(main.hwnd(), window.id());
     }
 
     /// Fails if GPUI stops running timers and foreground tasks while its window is hidden
@@ -460,9 +406,7 @@ mod tests {
         use std::cell::Cell;
         use std::rc::Rc;
 
-        use futures::StreamExt;
         use gpui_kit::{AppContext, IntoElement, Render, WindowOptions, div};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
 
         const ROUNDS: u32 = 3;
 
@@ -502,8 +446,7 @@ mod tests {
                 cx.quit();
                 return;
             };
-            // SAFETY: the window belongs to this thread.
-            unsafe { ShowWindow(hwnd as HWND, SW_HIDE) };
+            hide(hwnd);
 
             let seen = Rc::clone(&probe);
             let timers = cx.spawn(async move |cx| {
@@ -514,17 +457,17 @@ mod tests {
                     seen.timers.set(seen.timers.get() + 1);
                 }
             });
-            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+            let (tx, mut rx) = super::waker();
             let seen = Rc::clone(&probe);
             let messages = cx.spawn(async move |_| {
-                while seen.messages.get() < ROUNDS && rx.next().await.is_some() {
+                while seen.messages.get() < ROUNDS && rx.next().await {
                     seen.messages.set(seen.messages.get() + 1);
                 }
             });
             std::thread::spawn(move || {
                 for _ in 0..ROUNDS {
                     std::thread::sleep(Duration::from_millis(5));
-                    let _ = tx.unbounded_send(());
+                    tx.wake();
                 }
             });
 
@@ -532,14 +475,10 @@ mod tests {
             cx.spawn(async move |cx| {
                 timers.await;
                 messages.await;
-                // SAFETY: takes any handle value, also one whose window is gone.
-                seen.hidden_while_running
-                    .set(unsafe { IsWindowVisible(hwnd as HWND) } == 0);
+                seen.hidden_while_running.set(!is_visible(hwnd));
                 // SAFETY: the window belongs to this thread.
                 unsafe { ShowWindow(hwnd as HWND, SW_SHOW) };
-                // SAFETY: as above.
-                seen.visible_again
-                    .set(unsafe { IsWindowVisible(hwnd as HWND) } != 0);
+                seen.visible_again.set(is_visible(hwnd));
                 cx.update(|cx| cx.quit());
             })
             .detach();

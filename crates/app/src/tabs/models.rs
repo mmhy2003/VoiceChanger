@@ -1,75 +1,19 @@
 //! Models tab: import, the sample-rate prompt, notices and the library: reorder, icons, rename,
 //! default pitch and delete.
+#![expect(dead_code, reason = "drawn again in step 10")]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use eframe::egui;
-use vc_models::{LibraryError, PITCH_RANGE};
+use vc_models::LibraryError;
 
-use crate::app::{Tab, VcApp};
+use crate::app::VcApp;
 use crate::files;
-use crate::help::{self, Id, Topic};
-use crate::import::{Notice, offer_convert_text};
+use crate::import::Notice;
 use crate::model::ModelSlot;
-use crate::tabs::voice::khz;
 
 /// The sample rates RVC v2 models use.
 const RATES: [u32; 3] = [32000, 40000, 48000];
-
-pub fn show(ui: &mut egui::Ui, app: &mut VcApp) {
-    help::ui::heading(ui, &mut app.help, "Models", Topic::Models);
-
-    ui.horizontal(|ui| {
-        if help::ui::tip(
-            ui.add_enabled(app.import_pick_rx.is_none(), egui::Button::new("Import…")),
-            Id::Import,
-        )
-        .clicked()
-        {
-            app.pick_import();
-        }
-        if help::ui::tip(ui.button("Open folder"), Id::OpenFolder).clicked() {
-            files::open_folder(app.library.root());
-        }
-    });
-
-    if let Some(src) = app.importer.needs_rate() {
-        let file = src
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut choice = None;
-        let mut cancel = false;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(format!("\"{file}\" does not say its sample rate. Pick it:"));
-            ui.horizontal(|ui| {
-                for sr in RATES {
-                    if ui.button(khz(sr)).clicked() {
-                        choice = Some(sr);
-                    }
-                }
-                cancel = ui.button("Cancel").clicked();
-            });
-        });
-        if let Some(sr) = choice {
-            app.importer.choose_rate(sr, &app.library);
-        } else if cancel {
-            app.importer.cancel_rate();
-        }
-    }
-
-    poll_icon_pick(ui.ctx(), app);
-    notices(ui, app);
-
-    ui.separator();
-    if app.library.entries().is_empty() {
-        ui.label("No models yet. Import an RVC v2 .onnx file or drop one on the window.");
-    }
-    if let Some(action) = rows(ui, app) {
-        apply(app, action);
-    }
-}
 
 /// The Models tab's own UI state.
 #[derive(Default)]
@@ -99,147 +43,8 @@ enum Action {
     CancelDelete,
 }
 
-/// Shows one row per library model and returns the action clicked, if any.
-fn rows(ui: &mut egui::Ui, app: &mut VcApp) -> Option<Action> {
-    let mut action = None;
-    let entries = app.library.entries();
-    let picking_icon = app.models_ui.icon_pick.is_some();
-    for (i, entry) in entries.iter().enumerate() {
-        let id = &entry.id;
-        let exists = app.library.file_exists(entry);
-        let is_active = app.prefs.last_model.as_deref() == Some(id.as_str());
-        ui.horizontal(|ui| {
-            if help::ui::tip(
-                ui.add_enabled(exists && i > 0, egui::Button::new("⏶")),
-                Id::Reorder,
-            )
-            .clicked()
-            {
-                action = Some(Action::MoveUp(id.clone()));
-            }
-            if help::ui::tip(
-                ui.add_enabled(exists && i + 1 < entries.len(), egui::Button::new("⏷")),
-                Id::Reorder,
-            )
-            .clicked()
-            {
-                action = Some(Action::MoveDown(id.clone()));
-            }
-            icon(ui, app.library.icon_path(entry), &entry.name);
-
-            let renaming = app
-                .models_ui
-                .renaming
-                .as_mut()
-                .filter(|(renaming, _)| renaming == id);
-            if let Some((_, name)) = renaming {
-                let edit = ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Save").clicked() || enter {
-                    action = Some(Action::SaveRename);
-                }
-                if ui.button("Cancel").clicked() {
-                    action = Some(Action::CancelRename);
-                }
-            } else if help::ui::tip(
-                ui.add_enabled(exists, egui::Button::selectable(is_active, &entry.name)),
-                Id::ModelName,
-            )
-            .clicked()
-            {
-                action = Some(Action::Select(id.clone()));
-            }
-
-            ui.label(khz(entry.sample_rate));
-            ui.add_enabled_ui(exists, |ui| {
-                help::ui::tip(ui.label("Default pitch"), Id::DefaultPitch);
-                let drag = &mut app.models_ui.pitch_drag;
-                let mut pitch = match drag {
-                    Some((dragging, held)) if dragging == id => *held,
-                    _ => entry.default_pitch,
-                };
-                let resp = help::ui::tip(
-                    ui.add(egui::DragValue::new(&mut pitch).range(PITCH_RANGE)),
-                    Id::DefaultPitch,
-                );
-                let (changed, dragged) = (resp.changed(), resp.dragged());
-                if let Some(pitch) =
-                    pitch_edit(drag, id, pitch, changed, dragged, resp.drag_stopped())
-                {
-                    action = Some(Action::Pitch(id.clone(), pitch));
-                }
-            });
-            if help::ui::tip(
-                ui.add_enabled(exists && !picking_icon, egui::Button::new("Icon…")),
-                Id::IconRenameDelete,
-            )
-            .clicked()
-            {
-                action = Some(Action::PickIcon(id.clone()));
-            }
-            if help::ui::tip(
-                ui.add_enabled(exists, egui::Button::new("Rename")),
-                Id::IconRenameDelete,
-            )
-            .clicked()
-            {
-                action = Some(Action::StartRename(id.clone(), entry.name.clone()));
-            }
-            if help::ui::tip(ui.button("Delete"), Id::IconRenameDelete).clicked() {
-                action = Some(Action::AskDelete(id.clone()));
-            }
-            if !exists {
-                ui.colored_label(ui.visuals().error_fg_color, "file missing");
-            }
-        });
-        if app.models_ui.confirm_delete.as_ref() == Some(id) {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(format!(
-                        "Delete \"{}\"? This removes the model file.",
-                        entry.name
-                    ));
-                    if ui.button("Delete").clicked() {
-                        action = Some(Action::Delete(id.clone()));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = Some(Action::CancelDelete);
-                    }
-                });
-            });
-        }
-    }
-    action
-}
-
-/// The model's icon in 24 px, or its avatar letter.
-fn icon(ui: &mut egui::Ui, path: Option<PathBuf>, name: &str) {
-    let size = egui::vec2(ICON_SIZE, ICON_SIZE);
-    match path {
-        Some(p) => {
-            ui.add(egui::Image::new(icon_uri(&p)).fit_to_exact_size(size));
-        }
-        None => {
-            egui::Frame::new()
-                .fill(ui.visuals().widgets.inactive.bg_fill)
-                .corner_radius(ICON_SIZE / 2.0)
-                .show(ui, |ui| {
-                    ui.add_sized(
-                        size,
-                        egui::Label::new(egui::RichText::new(avatar_letter(name)).strong()),
-                    );
-                });
-        }
-    }
-}
-
 /// Side of a model icon, in points.
 const ICON_SIZE: f32 = 24.0;
-
-/// The URI egui's file loader reads an icon from.
-fn icon_uri(path: &Path) -> String {
-    format!("file://{}", path.display())
-}
 
 /// Carries out a row action; library errors become notices.
 fn apply(app: &mut VcApp, action: Action) {
@@ -327,7 +132,7 @@ fn report(app: &mut VcApp, action: &str, id: &str, result: Result<(), LibraryErr
 }
 
 /// Picks up the icon picker's answer and makes the image the model's icon.
-fn poll_icon_pick(ctx: &egui::Context, app: &mut VcApp) {
+fn poll_icon_pick(app: &mut VcApp) {
     let Some((id, rx)) = &app.models_ui.icon_pick else {
         return;
     };
@@ -342,12 +147,7 @@ fn poll_icon_pick(ctx: &egui::Context, app: &mut VcApp) {
         return;
     };
     let result = app.library.set_icon(&id, &path);
-    if report(app, "set the icon of", &id, result)
-        && let Some(icon) = app.library.get(&id).and_then(|e| app.library.icon_path(e))
-    {
-        // The new image may have the old file name, so egui must read it again.
-        ctx.forget_image(&icon_uri(&icon));
-    }
+    report(app, "set the icon of", &id, result);
 }
 
 /// The default pitch to save after an edit of model `id`'s pitch field, if any. While dragging,
@@ -386,46 +186,6 @@ pub fn avatar_letter(name: &str) -> String {
     name.chars()
         .find(|c| c.is_alphanumeric())
         .map_or_else(|| "?".to_string(), |c| c.to_uppercase().collect())
-}
-
-/// Shows the notices, each with its buttons, and applies the one clicked.
-fn notices(ui: &mut egui::Ui, app: &mut VcApp) {
-    let mut dismiss = None;
-    let mut convert = None;
-    for (i, notice) in app.notices.iter().enumerate() {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| match notice {
-                Notice::Error(msg) => {
-                    ui.colored_label(ui.visuals().error_fg_color, msg);
-                    if ui.button("Dismiss").clicked() {
-                        dismiss = Some(i);
-                    }
-                }
-                Notice::Info(msg) => {
-                    ui.label(msg);
-                    if ui.button("Dismiss").clicked() {
-                        dismiss = Some(i);
-                    }
-                }
-                Notice::OfferConvert(path) => {
-                    ui.label(offer_convert_text(path));
-                    if ui.button("Open in Convert").clicked() {
-                        convert = Some((i, path.clone()));
-                    }
-                    if ui.button("Dismiss").clicked() {
-                        dismiss = Some(i);
-                    }
-                }
-            });
-        });
-    }
-    if let Some((i, path)) = convert {
-        app.notices.remove(i);
-        app.convert_file = Some(path);
-        app.tab = Tab::Convert;
-    } else if let Some(i) = dismiss {
-        app.notices.remove(i);
-    }
 }
 
 #[cfg(test)]

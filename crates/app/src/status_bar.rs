@@ -3,9 +3,11 @@
 
 use std::time::Duration;
 
-use eframe::egui;
+use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div};
 
-use crate::help::{self, Id};
+use crate::help::Id;
+use crate::theme::MONO;
 
 /// What the status bar shows, read once per frame while running.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,7 +50,7 @@ pub fn inference_text(s: &StatusSnapshot) -> String {
     )
 }
 
-/// All parts joined by " · ", as `show` lays them out.
+/// All parts joined by " · ", as `render` lays them out.
 #[cfg(test)]
 pub fn status_text(s: &StatusSnapshot) -> String {
     parts(s)
@@ -66,24 +68,32 @@ pub fn ratio_warn(s: &StatusSnapshot) -> bool {
     s.ratio > RATIO_WARN
 }
 
-/// Draws the parts in one row, warnings in the theme's warning colour, each with its tip.
-pub fn show(ui: &mut egui::Ui, s: &StatusSnapshot) {
-    let warn_color = ui.visuals().warn_fg_color;
-    ui.horizontal(|ui| {
-        for (i, (text, warn, help)) in parts(s).into_iter().enumerate() {
-            if i > 0 {
-                ui.label(SEPARATOR.trim());
-            }
-            let resp = if warn {
-                ui.colored_label(warn_color, text)
-            } else {
-                ui.label(text)
-            };
-            if let Some(id) = help {
-                help::ui::tip(resp, id);
-            }
+/// The parts in one row in Geist Mono, warnings in the theme's warning colour.
+pub fn render(s: &StatusSnapshot, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let mut row = h_flex()
+        .id("status-bar")
+        .flex_wrap()
+        .gap_x_2()
+        .px_3()
+        .py_1()
+        .border_t_1()
+        .border_color(theme.border)
+        .font_family(MONO)
+        .text_xs()
+        .text_color(theme.muted_foreground);
+    for (i, (text, warn, _)) in parts(s).into_iter().enumerate() {
+        if i > 0 {
+            row = row.child(SEPARATOR.trim());
         }
-    });
+        let part = div().child(text);
+        row = row.child(if warn {
+            part.text_color(theme.warning)
+        } else {
+            part
+        });
+    }
+    row
 }
 
 const SEPARATOR: &str = " · ";

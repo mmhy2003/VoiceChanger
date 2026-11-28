@@ -164,7 +164,7 @@ pub fn follow_system(window: &mut Window, cx: &mut App) {
 }
 
 /// The raised look of cards and panels: a cyan glow in dark mode, a soft shadow in light mode.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn in step 6"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn from step 7"))]
 pub fn elevation(cx: &App) -> Vec<BoxShadow> {
     let p = palette(cx.theme().mode);
     if p.glow {

@@ -7,7 +7,7 @@ use vc_engine::stream::settings::{BLOCK_MS, CONTEXT_MS, CROSSFADE_MS};
 use crate::app::{GPU_RANGE, MONITOR_DB_RANGE, ProviderChoice, VcApp};
 use crate::files;
 use crate::help::{self, Id, Topic};
-use crate::hotkey::{RecordOutcome, record_key};
+use crate::hotkey::{self, RecordOutcome, record_key};
 use crate::paths::AppDirs;
 use crate::update;
 use crate::widgets;
@@ -247,7 +247,11 @@ fn general(ui: &mut egui::Ui, app: &mut VcApp) {
             })
         });
         if let Some((key, mods)) = pressed {
-            record(app, key, mods);
+            record(
+                app,
+                key.name(),
+                hotkey::modifiers(mods.ctrl, mods.alt, mods.shift),
+            );
         }
     }
     if let Some(error) = &app.hotkey_error {
@@ -292,8 +296,8 @@ fn general(ui: &mut egui::Ui, app: &mut VcApp) {
 }
 
 /// Applies a key press made while recording the hotkey.
-fn record(app: &mut VcApp, key: egui::Key, mods: egui::Modifiers) {
-    match record_key(key, mods) {
+fn record(app: &mut VcApp, name: &str, mods: global_hotkey::hotkey::Modifiers) {
+    match record_key(name, mods) {
         RecordOutcome::Cancel => app.recording_hotkey = false,
         RecordOutcome::Invalid(msg) => app.hotkey_error = Some(msg),
         RecordOutcome::Combo(combo) => {

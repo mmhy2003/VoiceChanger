@@ -4,7 +4,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use eframe::egui::{self, Key};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
@@ -13,11 +12,15 @@ use crate::window::Waker;
 /// A key with at least one of Ctrl, Alt or Shift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Combo {
-    pub ctrl: bool,
-    pub alt: bool,
-    pub shift: bool,
-    pub key: egui::Key,
+    /// Only Ctrl, Alt and Shift.
+    pub mods: Modifiers,
+    pub code: Code,
 }
+
+/// The modifiers a combo can hold.
+const COMBO_MODS: Modifiers = Modifiers::CONTROL
+    .union(Modifiers::ALT)
+    .union(Modifiers::SHIFT);
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ComboError {
@@ -29,94 +32,107 @@ pub enum ComboError {
     UnknownKey(String),
 }
 
-/// The keys a hotkey can use, with their key code and display name.
+/// The keys a hotkey can use, with their key code and display name. The names match egui's
+/// `Key::name()` and GPUI's `Keystroke::key` case-insensitively.
 /// Escape is not in the list: it cancels recording.
-const KEYS: &[(Key, Code, &str)] = &[
-    (Key::A, Code::KeyA, "A"),
-    (Key::B, Code::KeyB, "B"),
-    (Key::C, Code::KeyC, "C"),
-    (Key::D, Code::KeyD, "D"),
-    (Key::E, Code::KeyE, "E"),
-    (Key::F, Code::KeyF, "F"),
-    (Key::G, Code::KeyG, "G"),
-    (Key::H, Code::KeyH, "H"),
-    (Key::I, Code::KeyI, "I"),
-    (Key::J, Code::KeyJ, "J"),
-    (Key::K, Code::KeyK, "K"),
-    (Key::L, Code::KeyL, "L"),
-    (Key::M, Code::KeyM, "M"),
-    (Key::N, Code::KeyN, "N"),
-    (Key::O, Code::KeyO, "O"),
-    (Key::P, Code::KeyP, "P"),
-    (Key::Q, Code::KeyQ, "Q"),
-    (Key::R, Code::KeyR, "R"),
-    (Key::S, Code::KeyS, "S"),
-    (Key::T, Code::KeyT, "T"),
-    (Key::U, Code::KeyU, "U"),
-    (Key::V, Code::KeyV, "V"),
-    (Key::W, Code::KeyW, "W"),
-    (Key::X, Code::KeyX, "X"),
-    (Key::Y, Code::KeyY, "Y"),
-    (Key::Z, Code::KeyZ, "Z"),
-    (Key::Num0, Code::Digit0, "0"),
-    (Key::Num1, Code::Digit1, "1"),
-    (Key::Num2, Code::Digit2, "2"),
-    (Key::Num3, Code::Digit3, "3"),
-    (Key::Num4, Code::Digit4, "4"),
-    (Key::Num5, Code::Digit5, "5"),
-    (Key::Num6, Code::Digit6, "6"),
-    (Key::Num7, Code::Digit7, "7"),
-    (Key::Num8, Code::Digit8, "8"),
-    (Key::Num9, Code::Digit9, "9"),
-    (Key::F1, Code::F1, "F1"),
-    (Key::F2, Code::F2, "F2"),
-    (Key::F3, Code::F3, "F3"),
-    (Key::F4, Code::F4, "F4"),
-    (Key::F5, Code::F5, "F5"),
-    (Key::F6, Code::F6, "F6"),
-    (Key::F7, Code::F7, "F7"),
-    (Key::F8, Code::F8, "F8"),
-    (Key::F9, Code::F9, "F9"),
-    (Key::F10, Code::F10, "F10"),
-    (Key::F11, Code::F11, "F11"),
-    (Key::F12, Code::F12, "F12"),
-    (Key::Space, Code::Space, "Space"),
-    (Key::Insert, Code::Insert, "Insert"),
-    (Key::Delete, Code::Delete, "Delete"),
-    (Key::Home, Code::Home, "Home"),
-    (Key::End, Code::End, "End"),
-    (Key::PageUp, Code::PageUp, "PageUp"),
-    (Key::PageDown, Code::PageDown, "PageDown"),
-    (Key::ArrowUp, Code::ArrowUp, "Up"),
-    (Key::ArrowDown, Code::ArrowDown, "Down"),
-    (Key::ArrowLeft, Code::ArrowLeft, "Left"),
-    (Key::ArrowRight, Code::ArrowRight, "Right"),
+const KEYS: &[(Code, &str)] = &[
+    (Code::KeyA, "A"),
+    (Code::KeyB, "B"),
+    (Code::KeyC, "C"),
+    (Code::KeyD, "D"),
+    (Code::KeyE, "E"),
+    (Code::KeyF, "F"),
+    (Code::KeyG, "G"),
+    (Code::KeyH, "H"),
+    (Code::KeyI, "I"),
+    (Code::KeyJ, "J"),
+    (Code::KeyK, "K"),
+    (Code::KeyL, "L"),
+    (Code::KeyM, "M"),
+    (Code::KeyN, "N"),
+    (Code::KeyO, "O"),
+    (Code::KeyP, "P"),
+    (Code::KeyQ, "Q"),
+    (Code::KeyR, "R"),
+    (Code::KeyS, "S"),
+    (Code::KeyT, "T"),
+    (Code::KeyU, "U"),
+    (Code::KeyV, "V"),
+    (Code::KeyW, "W"),
+    (Code::KeyX, "X"),
+    (Code::KeyY, "Y"),
+    (Code::KeyZ, "Z"),
+    (Code::Digit0, "0"),
+    (Code::Digit1, "1"),
+    (Code::Digit2, "2"),
+    (Code::Digit3, "3"),
+    (Code::Digit4, "4"),
+    (Code::Digit5, "5"),
+    (Code::Digit6, "6"),
+    (Code::Digit7, "7"),
+    (Code::Digit8, "8"),
+    (Code::Digit9, "9"),
+    (Code::F1, "F1"),
+    (Code::F2, "F2"),
+    (Code::F3, "F3"),
+    (Code::F4, "F4"),
+    (Code::F5, "F5"),
+    (Code::F6, "F6"),
+    (Code::F7, "F7"),
+    (Code::F8, "F8"),
+    (Code::F9, "F9"),
+    (Code::F10, "F10"),
+    (Code::F11, "F11"),
+    (Code::F12, "F12"),
+    (Code::Space, "Space"),
+    (Code::Insert, "Insert"),
+    (Code::Delete, "Delete"),
+    (Code::Home, "Home"),
+    (Code::End, "End"),
+    (Code::PageUp, "PageUp"),
+    (Code::PageDown, "PageDown"),
+    (Code::ArrowUp, "Up"),
+    (Code::ArrowDown, "Down"),
+    (Code::ArrowLeft, "Left"),
+    (Code::ArrowRight, "Right"),
 ];
 
-/// The global key code for `key`, if it can be used in a hotkey.
-pub fn key_code(key: egui::Key) -> Option<Code> {
-    entry(key).map(|&(_, code, _)| code)
+/// Ctrl, Alt and Shift as hotkey modifiers.
+pub fn modifiers(ctrl: bool, alt: bool, shift: bool) -> Modifiers {
+    let mut mods = Modifiers::empty();
+    mods.set(Modifiers::CONTROL, ctrl);
+    mods.set(Modifiers::ALT, alt);
+    mods.set(Modifiers::SHIFT, shift);
+    mods
 }
 
-fn entry(key: egui::Key) -> Option<&'static (Key, Code, &'static str)> {
-    KEYS.iter().find(|(k, _, _)| *k == key)
+/// A key name with its first letter in upper case: "tab" -> "Tab".
+fn display_name(name: &str) -> String {
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn key_name(code: Code) -> &'static str {
+    KEYS.iter()
+        .find(|(c, _)| *c == code)
+        .map(|&(_, name)| name)
+        .expect("a combo only holds keys from KEYS")
 }
 
 impl Combo {
-    /// Needs a key from `KEYS` and Ctrl, Alt or Shift.
-    pub fn new(mods: egui::Modifiers, key: egui::Key) -> Result<Self, ComboError> {
-        if key_code(key).is_none() {
-            return Err(ComboError::UnknownKey(key.name().to_owned()));
-        }
-        if !(mods.ctrl || mods.alt || mods.shift) {
+    /// Needs a key from `KEYS` (any case) and Ctrl, Alt or Shift. Other modifiers are dropped.
+    pub fn from_name(mods: Modifiers, name: &str) -> Result<Self, ComboError> {
+        let &(code, _) = KEYS
+            .iter()
+            .find(|(_, n)| n.eq_ignore_ascii_case(name))
+            .ok_or_else(|| ComboError::UnknownKey(display_name(name)))?;
+        let mods = mods & COMBO_MODS;
+        if mods.is_empty() {
             return Err(ComboError::NeedsModifier);
         }
-        Ok(Self {
-            ctrl: mods.ctrl,
-            alt: mods.alt,
-            shift: mods.shift,
-            key,
-        })
+        Ok(Self { mods, code })
     }
 
     /// Parses "Ctrl+Alt+V": modifier and key names are case-insensitive and the key comes last.
@@ -129,46 +145,36 @@ impl Combo {
         if key_name.is_empty() {
             return Err(ComboError::Empty);
         }
-        let mut mods = egui::Modifiers::NONE;
+        let mut mods = Modifiers::empty();
         for token in tokens {
             match token.to_ascii_lowercase().as_str() {
-                "ctrl" => mods.ctrl = true,
-                "alt" => mods.alt = true,
-                "shift" => mods.shift = true,
+                "ctrl" => mods |= Modifiers::CONTROL,
+                "alt" => mods |= Modifiers::ALT,
+                "shift" => mods |= Modifiers::SHIFT,
                 _ => return Err(ComboError::UnknownKey(token.to_owned())),
             }
         }
-        let &(key, _, _) = KEYS
-            .iter()
-            .find(|(_, _, name)| name.eq_ignore_ascii_case(key_name))
-            .ok_or_else(|| ComboError::UnknownKey(key_name.to_owned()))?;
-        Self::new(mods, key)
+        Self::from_name(mods, key_name)
     }
 
     pub fn hotkey(&self) -> HotKey {
-        let mut mods = Modifiers::empty();
-        mods.set(Modifiers::CONTROL, self.ctrl);
-        mods.set(Modifiers::ALT, self.alt);
-        mods.set(Modifiers::SHIFT, self.shift);
-        let code = key_code(self.key).expect("a combo only holds keys from KEYS");
-        HotKey::new(Some(mods), code)
+        HotKey::new(Some(self.mods), self.code)
     }
 }
 
 impl fmt::Display for Combo {
     /// "Ctrl+Alt+Shift+V", in that order.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (on, name) in [
-            (self.ctrl, "Ctrl"),
-            (self.alt, "Alt"),
-            (self.shift, "Shift"),
+        for (flag, name) in [
+            (Modifiers::CONTROL, "Ctrl"),
+            (Modifiers::ALT, "Alt"),
+            (Modifiers::SHIFT, "Shift"),
         ] {
-            if on {
+            if self.mods.contains(flag) {
                 write!(f, "{name}+")?;
             }
         }
-        let &(_, _, name) = entry(self.key).expect("a combo only holds keys from KEYS");
-        f.write_str(name)
+        f.write_str(key_name(self.code))
     }
 }
 
@@ -181,11 +187,11 @@ pub enum RecordOutcome {
 }
 
 /// Escape cancels; any other key must be in `KEYS` and needs a modifier.
-pub fn record_key(key: egui::Key, mods: egui::Modifiers) -> RecordOutcome {
-    if key == Key::Escape {
+pub fn record_key(name: &str, mods: Modifiers) -> RecordOutcome {
+    if name.eq_ignore_ascii_case("escape") {
         return RecordOutcome::Cancel;
     }
-    match Combo::new(mods, key) {
+    match Combo::from_name(mods, name) {
         Ok(combo) => RecordOutcome::Combo(combo),
         Err(e) => RecordOutcome::Invalid(e.to_string()),
     }
@@ -258,9 +264,6 @@ impl Hotkeys {
 
 #[cfg(test)]
 mod tests {
-    use egui::{Key, Modifiers};
-    use global_hotkey::hotkey::Modifiers as HkMods;
-
     use super::*;
 
     #[test]
@@ -281,19 +284,55 @@ mod tests {
         assert_eq!(
             Combo::parse("Ctrl+Alt+V").unwrap(),
             Combo {
-                ctrl: true,
-                alt: true,
-                shift: false,
-                key: Key::V
+                mods: Modifiers::CONTROL | Modifiers::ALT,
+                code: Code::KeyV
             }
         );
+    }
+
+    #[test]
+    fn every_key_round_trips() {
+        for &(code, name) in KEYS {
+            let combo = Combo::parse(&format!("Ctrl+{name}")).unwrap();
+            assert_eq!(combo.code, code);
+            assert_eq!(combo.to_string(), format!("Ctrl+{name}"));
+            let lower = Combo::parse(&format!("shift+{}", name.to_ascii_lowercase())).unwrap();
+            assert_eq!(
+                lower,
+                Combo {
+                    mods: Modifiers::SHIFT,
+                    code
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn old_saved_strings_still_parse() {
+        for (s, mods, code) in [
+            (
+                "Ctrl+Alt+V",
+                Modifiers::CONTROL | Modifiers::ALT,
+                Code::KeyV,
+            ),
+            ("Shift+F9", Modifiers::SHIFT, Code::F9),
+            (
+                "ctrl+shift+1",
+                Modifiers::CONTROL | Modifiers::SHIFT,
+                Code::Digit1,
+            ),
+            (" Shift + alt + ctrl + up ", COMBO_MODS, Code::ArrowUp),
+            ("Alt+Space", Modifiers::ALT, Code::Space),
+        ] {
+            assert_eq!(Combo::parse(s), Ok(Combo { mods, code }), "{s}");
+        }
     }
 
     #[test]
     fn modifier_required() {
         assert_eq!(Combo::parse("V"), Err(ComboError::NeedsModifier));
         assert_eq!(
-            Combo::new(Modifiers::NONE, Key::V),
+            Combo::from_name(Modifiers::empty(), "V"),
             Err(ComboError::NeedsModifier)
         );
         assert_eq!(Combo::parse(""), Err(ComboError::Empty));
@@ -318,16 +357,21 @@ mod tests {
             Combo::parse("Ctrl+Escape"),
             Err(ComboError::UnknownKey("Escape".into()))
         );
+        assert_eq!(
+            Combo::from_name(Modifiers::empty(), "Foo"),
+            Err(ComboError::UnknownKey("Foo".into()))
+        );
     }
 
     #[test]
-    fn egui_keys_map() {
-        assert_eq!(key_code(Key::V), Some(Code::KeyV));
-        assert_eq!(key_code(Key::Num1), Some(Code::Digit1));
-        assert_eq!(key_code(Key::F9), Some(Code::F9));
-        assert_eq!(key_code(Key::Space), Some(Code::Space));
-        assert_eq!(key_code(Key::ArrowLeft), Some(Code::ArrowLeft));
-        assert_eq!(key_code(Key::Escape), None);
+    fn key_names_map() {
+        let code = |name| Combo::from_name(Modifiers::CONTROL, name).map(|c| c.code);
+        assert_eq!(code("v"), Ok(Code::KeyV));
+        assert_eq!(code("1"), Ok(Code::Digit1));
+        assert_eq!(code("F9"), Ok(Code::F9));
+        assert_eq!(code("space"), Ok(Code::Space));
+        assert_eq!(code("left"), Ok(Code::ArrowLeft));
+        assert_eq!(code("escape"), Err(ComboError::UnknownKey("Escape".into())));
     }
 
     #[test]
@@ -335,40 +379,57 @@ mod tests {
         let combo = Combo::parse("Ctrl+Shift+F9").unwrap();
         assert_eq!(
             combo.hotkey(),
-            HotKey::new(Some(HkMods::CONTROL | HkMods::SHIFT), Code::F9)
+            HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::F9)
         );
         let combo = Combo::parse("Alt+Space").unwrap();
-        assert_eq!(combo.hotkey(), HotKey::new(Some(HkMods::ALT), Code::Space));
+        assert_eq!(
+            combo.hotkey(),
+            HotKey::new(Some(Modifiers::ALT), Code::Space)
+        );
     }
 
     #[test]
     fn record_key_cases() {
         assert_eq!(
-            record_key(Key::Escape, Modifiers::CTRL),
+            record_key("Escape", Modifiers::CONTROL),
             RecordOutcome::Cancel
         );
         assert_eq!(
-            record_key(Key::V, Modifiers::CTRL | Modifiers::ALT),
+            record_key("escape", Modifiers::empty()),
+            RecordOutcome::Cancel
+        );
+        assert_eq!(
+            record_key("v", Modifiers::CONTROL | Modifiers::ALT),
             RecordOutcome::Combo(Combo::parse("Ctrl+Alt+V").unwrap())
         );
         assert_eq!(
-            record_key(Key::V, Modifiers::NONE),
+            record_key("v", Modifiers::empty()),
             RecordOutcome::Invalid("Add Ctrl, Alt or Shift to the key.".into())
         );
-        assert_eq!(
-            record_key(Key::Tab, Modifiers::CTRL),
-            RecordOutcome::Invalid("Unknown key \"Tab\".".into())
-        );
+        for name in ["tab", "Tab"] {
+            assert_eq!(
+                record_key(name, Modifiers::CONTROL),
+                RecordOutcome::Invalid("Unknown key \"Tab\".".into())
+            );
+        }
     }
 
     #[test]
     fn keys_outside_the_list_rejected() {
-        for key in [Key::Tab, Key::Enter, Key::Minus, Key::F13, Key::Escape] {
+        for name in ["tab", "enter", "minus", "f13"] {
             assert_eq!(
-                Combo::new(Modifiers::CTRL, key),
-                Err(ComboError::UnknownKey(key.name().to_owned()))
+                Combo::from_name(Modifiers::CONTROL, name),
+                Err(ComboError::UnknownKey(display_name(name)))
             );
         }
+        assert_eq!(display_name("tab"), "Tab");
+        assert_eq!(display_name("f13"), "F13");
+    }
+
+    #[test]
+    fn extra_modifiers_dropped() {
+        let combo = Combo::from_name(Modifiers::CONTROL | Modifiers::META, "v").unwrap();
+        assert_eq!(combo.mods, Modifiers::CONTROL);
     }
 
     #[test]

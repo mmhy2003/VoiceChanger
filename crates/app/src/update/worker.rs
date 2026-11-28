@@ -197,7 +197,6 @@ impl Updater {
     }
 
     /// Stops a running download; the thread then sends Cancelled.
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 8"))]
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
@@ -208,7 +207,7 @@ impl Updater {
     }
 
     #[cfg(test)]
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
     }
 }

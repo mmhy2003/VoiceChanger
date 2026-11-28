@@ -215,7 +215,6 @@ impl UpdateState {
         Some(install)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 8"))]
     pub fn update_now(&mut self) -> Option<Action> {
         self.error = None;
         self.window_open = true;
@@ -239,13 +238,11 @@ impl UpdateState {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 8"))]
     pub fn later(&mut self) {
         self.window_open = false;
     }
 
     /// Returns true if a download was under way, which the UI must then cancel.
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 8"))]
     pub fn skip(&mut self, prefs: &mut UpdatesConfig) -> bool {
         if let Some(version) = self.update().map(|u| u.version) {
             prefs.skipped_version = Some(version.to_string());
@@ -257,12 +254,10 @@ impl UpdateState {
         downloading
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 8"))]
     pub fn cancel_download(&mut self) -> bool {
         self.stop_download().is_some()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn again in step 8"))]
     pub fn update(&self) -> Option<&Update> {
         match &self.phase {
             Phase::Available(update)

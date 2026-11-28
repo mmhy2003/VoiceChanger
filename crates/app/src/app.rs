@@ -1330,6 +1330,10 @@ impl Render for VcApp {
         }
         let status = self.status_snapshot().map(|s| status_bar::render(&s, cx));
         let help_panel = self.help.open.then(|| help::ui::help_panel(self, cx));
+        let update_panel = self
+            .updates
+            .window_open
+            .then(|| update::ui::update_panel(self, cx));
         v_flex()
             .id("app")
             .track_focus(&self.focus)
@@ -1360,6 +1364,7 @@ impl Render for VcApp {
             )
             .children(status)
             .children(help_panel)
+            .children(update_panel)
     }
 }
 

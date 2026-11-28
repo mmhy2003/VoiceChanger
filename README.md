@@ -13,6 +13,7 @@ Real-time AI voice changer for Windows, written in Rust. Runs RVC voice models l
 - Windows 10 (22H2) or Windows 11, x64
 - Rust stable (the version is pinned by `rust-toolchain.toml`; install with [rustup](https://rustup.rs))
 - A virtual audio cable (e.g. VB-Audio Virtual Cable) to use the app once it exists
+- A graphics card with DirectX 11 (the window is drawn with GPUI)
 
 ## Install
 
@@ -57,7 +58,9 @@ The `--stream` form runs the real-time streamer over the file and prints the per
 
 ## Help
 
-Hover any control to see what it does, with its range and default. **? Help** in the tab bar, **F1**, or the **?** next to a heading opens the Help window: Getting started, a page for each part of the app and Troubleshooting. It opens by itself once, the first time VoiceChanger starts on a fresh install.
+Hover any control to see what it does, with its range and default. **? Help** in the tab bar, **F1**, or the **?** next to a heading opens the Help panel: Getting started, a page for each part of the app and Troubleshooting. It opens by itself once, the first time VoiceChanger starts on a fresh install.
+
+The window is a card layout with a cyberpunk theme that follows the Windows light or dark setting, in the Geist fonts. Help, About and Update open as panels inside the window.
 
 ## Original voice and Bypass
 

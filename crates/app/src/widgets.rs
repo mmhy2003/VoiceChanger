@@ -270,7 +270,6 @@ pub fn number_field(
 }
 
 /// `text` with its leading symbol drawn as an icon.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn in step 12"))]
 pub fn icon_text(text: &str) -> Div {
     let (icon, rest) = split_symbol(text);
     h_flex()
@@ -280,7 +279,6 @@ pub fn icon_text(text: &str) -> Div {
 }
 
 /// Symbols that start a label and are drawn as icons, because Geist has no glyph for them.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn in step 12"))]
 pub const SYMBOL_ICONS: [(char, IconName); 7] = [
     ('⏶', IconName::ChevronUp),
     ('⏷', IconName::ChevronDown),
@@ -293,7 +291,6 @@ pub const SYMBOL_ICONS: [(char, IconName); 7] = [
 
 /// Splits a leading symbol of [`SYMBOL_ICONS`] off `text`: its icon and the rest, without the
 /// spaces after the symbol. Text without one gives `(None, text)`.
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn in step 12"))]
 pub fn split_symbol(text: &str) -> (Option<IconName>, &str) {
     let mut chars = text.chars();
     let icon = chars

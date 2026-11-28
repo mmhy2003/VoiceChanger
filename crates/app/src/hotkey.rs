@@ -97,7 +97,6 @@ const KEYS: &[(Code, &str)] = &[
 ];
 
 /// Ctrl, Alt and Shift as hotkey modifiers.
-#[expect(dead_code, reason = "drawn again in step 12")]
 pub fn modifiers(ctrl: bool, alt: bool, shift: bool) -> Modifiers {
     let mut mods = Modifiers::empty();
     mods.set(Modifiers::CONTROL, ctrl);

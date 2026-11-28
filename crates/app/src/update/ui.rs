@@ -1,8 +1,11 @@
 //! The update banner, the "Update available" panel and the Settings → General rows.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::{
     Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
@@ -11,6 +14,7 @@ use gpui_kit::{
 use super::state::Phase;
 use super::version::Version;
 use crate::app::VcApp;
+use crate::help::{self, Id};
 use crate::widgets::{self, Block};
 
 /// Highest the release notes grow before they scroll, in points.
@@ -175,6 +179,61 @@ fn download(done: u64, total: u64, cx: &mut Context<VcApp>) -> Block {
                         app.updater.cancel();
                     }
                     cx.notify();
+                })),
+        )
+}
+
+/// Settings → General: automatic checks, background downloads and Check for updates.
+pub fn settings_rows(app: &VcApp, cx: &mut Context<VcApp>) -> impl IntoElement + use<> {
+    let prefs = &app.prefs.updates;
+    let auto_check = Checkbox::new("settings-auto-check")
+        .label("Check for updates automatically (every 6 hours)")
+        .checked(prefs.auto_check)
+        .on_click(cx.listener(|app, checked: &bool, _, cx| {
+            app.prefs.updates.auto_check = *checked;
+            cx.notify();
+        }));
+    let auto_download = Checkbox::new("settings-auto-download")
+        .label("Download updates in the background")
+        .checked(prefs.auto_download)
+        .disabled(!prefs.auto_check)
+        .on_click(cx.listener(|app, checked: &bool, _, cx| {
+            app.prefs.updates.auto_download = *checked;
+            cx.notify();
+        }));
+    let check = Button::new("settings-check-updates")
+        .label("Check for updates")
+        .disabled(!app.updates.can_check())
+        .on_click(cx.listener(|app, _, _, cx| {
+            app.check_for_updates(true);
+            cx.notify();
+        }));
+    let status = if matches!(app.updates.phase, Phase::Checking { .. }) {
+        Some("Checking…".to_owned())
+    } else {
+        app.updates.status.clone()
+    };
+    v_flex()
+        .gap_2()
+        .child(help::ui::tip(
+            "settings-auto-check",
+            auto_check,
+            Id::Updates,
+        ))
+        .child(help::ui::tip(
+            "settings-auto-download",
+            auto_download,
+            Id::Updates,
+        ))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(help::ui::tip("settings-check-updates", check, Id::Updates))
+                .children(status.map(|status| {
+                    div()
+                        .id("settings-update-status")
+                        .test_support()
+                        .child(status)
                 })),
         )
 }

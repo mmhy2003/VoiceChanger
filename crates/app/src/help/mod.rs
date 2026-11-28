@@ -313,7 +313,6 @@ mod tests {
 
     /// Every `Id` is used outside `help/`, as a whole word, so each entry has a tip.
     #[test]
-    #[ignore = "the tips are drawn again with the tab views in steps 7 to 12; step 12 turns this back on"]
     fn every_entry_has_a_tip_in_the_ui() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();

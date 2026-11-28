@@ -13,9 +13,9 @@ use futures::future::{Either, select};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::{
-    Context, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
-    Window, div,
+    Context, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, div,
 };
 use serde::{Deserialize, Serialize};
 use vc_audio::{
@@ -31,7 +31,7 @@ use crate::convert::Converter;
 use crate::engine::{EngineProcessor, ErrorSlot};
 use crate::files;
 use crate::help::{self, HelpState, ui::ToggleHelp};
-use crate::hotkey::{Combo, Hotkeys};
+use crate::hotkey::{self, Combo, Hotkeys};
 use crate::import::{DropAction, DropRoute, Importer, Notice, classify_drop, route_drop};
 use crate::instance::Primary;
 use crate::model::{self, ModelSlot, provider_label};
@@ -41,6 +41,7 @@ use crate::status_bar::{self, StatusSnapshot};
 use crate::switch::{PendingSwitch, SwitchPlan, pitch_for, plan_switch};
 use crate::tabs::convert::{self, ConvertUi, ConvertWidgets};
 use crate::tabs::models::{self, ModelsUi, ModelsWidgets};
+use crate::tabs::settings::{self, SettingsWidgets};
 use crate::tabs::voice::{self, VoiceWidgets, start_hint};
 use crate::theme;
 use crate::tray::{CloseAction, Tray, TrayCommand, close_action, tray_state};
@@ -364,13 +365,15 @@ pub struct VcApp {
     pub(crate) convert_widgets: ConvertWidgets,
     /// The Voice tab's Model list and sliders.
     pub(crate) voice_widgets: VoiceWidgets,
+    /// The Settings tab's device and provider lists, sliders and GPU field.
+    pub(crate) settings_widgets: SettingsWidgets,
     /// The global Start/Stop hotkey.
     pub(crate) hotkeys: Hotkeys,
     /// Set… was pressed; the next key combination becomes the hotkey.
     pub(crate) recording_hotkey: bool,
     /// Why the hotkey could not be parsed, recorded or registered.
     pub(crate) hotkey_error: Option<String>,
-    #[expect(dead_code, reason = "drawn again in step 12")]
+    /// The About panel is open.
     pub(crate) show_about: bool,
     /// The Help window: open or not and on which topic.
     pub(crate) help: HelpState,
@@ -393,8 +396,9 @@ pub struct VcApp {
     instance: Option<Primary>,
     /// The window's handle and the end-session watch.
     window: MainWindow,
-    /// Keeps keyboard focus in the window, so F1 reaches the root when no control has it.
-    focus: FocusHandle,
+    /// Keeps keyboard focus in the window, so F1 and a recorded hotkey reach the root when no
+    /// control has it.
+    pub(crate) focus: FocusHandle,
     /// Keeps the tick task's channel open while the app lives.
     _waker: Waker,
     /// The tick task.
@@ -486,6 +490,7 @@ impl VcApp {
         let voice_widgets = VoiceWidgets::new(window, cx);
         let models_widgets = ModelsWidgets::new(window, cx);
         let convert_widgets = ConvertWidgets::new(window, cx);
+        let settings_widgets = SettingsWidgets::new(window, cx);
         let mut subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::follow_system(window, cx);
@@ -498,6 +503,7 @@ impl VcApp {
         subscriptions.extend(voice_widgets.subscribe(window, cx));
         subscriptions.extend(models_widgets.subscribe(window, cx));
         subscriptions.extend(convert_widgets.subscribe(window, cx));
+        subscriptions.extend(settings_widgets.subscribe(window, cx));
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |app, cx| app.should_close(cx))
@@ -542,6 +548,7 @@ impl VcApp {
             models_widgets,
             convert_widgets,
             voice_widgets,
+            settings_widgets,
             hotkeys,
             recording_hotkey: false,
             hotkey_error,
@@ -1305,8 +1312,7 @@ impl VcApp {
             .child(help::ui::tab_bar_button(self, cx))
     }
 
-    /// The open tab's body. The Voice, Models and Convert tabs are drawn; Settings shows its
-    /// title until its view is drawn again in step 12.
+    /// The open tab's body.
     fn tab_body(
         &mut self,
         window: &mut Window,
@@ -1329,7 +1335,10 @@ impl VcApp {
                 ConvertWidgets::sync(self, window, cx);
                 body.child(convert::render(self, window, cx))
             }
-            _ => body.child(self.tab.label()),
+            Tab::Settings => {
+                SettingsWidgets::sync(self, window, cx);
+                body.child(settings::render(self, window, cx))
+            }
         }
     }
 }
@@ -1368,6 +1377,7 @@ impl Render for VcApp {
             .updates
             .window_open
             .then(|| update::ui::update_panel(self, cx));
+        let about_panel = self.show_about.then(|| settings::about_panel(self, cx));
         v_flex()
             .id("app")
             .track_focus(&self.focus)
@@ -1379,6 +1389,15 @@ impl Render for VcApp {
             .on_drop(cx.listener(|app, paths: &ExternalPaths, _, cx| {
                 app.handle_drops(paths.paths().to_vec());
                 cx.notify();
+            }))
+            .on_key_down(cx.listener(|app, ev: &KeyDownEvent, _, cx| {
+                if app.recording_hotkey {
+                    let m = ev.keystroke.modifiers;
+                    let mods = hotkey::modifiers(m.control, m.alt, m.shift);
+                    settings::record(app, &ev.keystroke.key, mods);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
             }))
             .on_action(cx.listener(|app, _: &ToggleHelp, _, cx| {
                 if help::ui::f1_toggles(app.recording_hotkey) {
@@ -1399,6 +1418,7 @@ impl Render for VcApp {
             .children(status)
             .children(help_panel)
             .children(update_panel)
+            .children(about_panel)
     }
 }
 
